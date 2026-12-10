@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 16f3c34b612b6ddb2e211d637fa14282832bc2642f05e6cdddc130a653f71b6a # shrinks to (shell, root, folders) = (FakeShell { folders: {ItemId(2B 0000): [Item { id: ItemId(5B 0300A00000), name: "PC", is_folder: true, icon: None, file_name: Some("PC"), size: None, modified: None, type_text: None, kind: Folder }], ItemId(5B 0300A00000): [Item { id: ItemId(8B 0300A00300A10000), name: "C:", is_folder: true, icon: None, file_name: Some("C:"), size: None, modified: None, type_text: None, kind: Folder }], ItemId(8B 0300A00300A10000): []} }, Item { id: ItemId(8B 0300A00300A10000), name: "C:" }, [ItemId(2B 0000), ItemId(5B 0300A00000), ItemId(8B 0300A00300A10000)]), ops = [Move(Left, false), Up], pick = (1877194892033184531, 0)
+cc 76b991b82a121354e52527e7edba99849790d12cf10920708345c3f5ab75e53e # shrinks to names = ["가나"], keys = [('가', 0), ('가', 0)]

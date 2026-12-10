@@ -1,0 +1,57 @@
+# Release (NFR-16): on a version tag push, run the same checks as CI, build the portable exe and attach it
+# to a GitHub Release. Nothing else is published. Rollback = aidlc-docs/operations/deployment-pipeline/rollback-runbook.md
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: check, build, upload
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Use a long-path temp folder (runner TEMP is an 8.3 short path, tests compare shell paths)
+        shell: pwsh
+        run: |
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        shell: pwsh
+        run: |
+          rustup toolchain install
+          cargo --version
+
+      - name: Check (tools/check.ps1)
+        shell: pwsh
+        run: ./tools/check.ps1
+
+      - name: Build release
+        shell: pwsh
+        run: cargo build --workspace --release --locked
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/release/winder.exe "dist/winder-$tag-x64.exe"
+          Get-FileHash "dist/winder-$tag-x64.exe" -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  winder-$tag-x64.exe" } |
+            Set-Content -Encoding ascii "dist/winder-$tag-x64.exe.sha256"
+
+      - name: Create the GitHub Release (draft)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          gh release create $tag "dist/winder-$tag-x64.exe" "dist/winder-$tag-x64.exe.sha256" `
+            --draft --title "Winder $tag" --notes "Portable exe (Windows 11 22H2+ x64). See README."

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  Winder application manifest (embedded by build.rs, /MANIFEST:EMBED).
+  - requestedExecutionLevel asInvoker: no elevation prompt, HKCU only (NFR-13, AC-34-1)
+  - dpiAwareness PerMonitorV2 (dpiAware true/pm as the fallback for older loaders): BR-F-08, NFR-15
+  - Common Controls 6.0: themed shell controls and standard buttons
+  - supportedOS Windows 10/11 GUID: RtlGetVersion still reports the real build (NFR-12)
+  - no activeCodePage (UTF-8 code page not requested): Winder uses UTF-16 Win32 APIs only
+-->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="Winder" version="0.1.0.0" processorArchitecture="amd64"/>
+  <description>Winder file explorer</description>
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
+    </dependentAssembly>
+  </dependency>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+    </windowsSettings>
+  </application>
+</assembly>

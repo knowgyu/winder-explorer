@@ -1,0 +1,64 @@
+[package]
+name = "winder-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+winder-core = { version = "0.1.0", path = "../winder-core" }
+winder-shell = { version = "0.1.0", path = "../winder-shell" }
+windows = { version = "0.101.0", features = [
+    # `Vector2` (DrawTextLayout 원점): `windows-numerics` 는 이미 늘 빌드되고 이 기능은 다시 내보내기만 연다.
+    "Foundation_Numerics",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    # U4 칼럼뷰 그래픽 장치 (작업 스레드 Direct3D 11 장치 → Direct2D 장치, UI 스레드 DXGI 스왑 체인, LC-37,
+    # column-view tech-stack-decisions 2절, 계획 Step C2).
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    # U3 클립보드 변경 알림 (`AddClipboardFormatListener`, LC-27, 계획 Step O12 → C1 O13).
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Performance",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    # SFGAO_* (zip = 파일 겸 폴더 판정: 기본 동작 가로채기 · 트리 거르개, BR-N-37 · 41).
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_Ime",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+] }
+# #[implement] (기본 보기 · 폴더 트리 이벤트 수신) 이 만드는 코드가 ::windows_core 경로를 직접 참조해 직접
+# 의존성이 필요하다. `windows` 와 같은 버전 고정 (2026-12-07T12:27:19Z 승인).
+windows-core = "=0.101.0"
+
+[dev-dependencies]
+# 속성 기반 시험 (P-10 `retire_plan`, PBT-03). 승인 2026-12-08T09:09:08Z (`Cargo.lock` 에 이미 있음).
+proptest = "1.12.0"
+
+[lints]
+workspace = true

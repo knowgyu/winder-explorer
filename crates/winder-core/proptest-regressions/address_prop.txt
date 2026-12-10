@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 1e52bd3a2e26e24da6c61da5dd5faeb371672a8ba8c74938f308aebfe500155d # shrinks to case = AddressCase { input: "\"\\\\Users\"", kind: Unc, has_env: false }, local = true

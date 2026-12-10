@@ -1,0 +1,5 @@
+/target
+*.pdb
+.claude/settings.local.json
+/spikes/*/target
+/spikes/tv-spike/results/

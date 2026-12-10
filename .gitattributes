@@ -1,0 +1,12 @@
+# Line endings: LF in the repository and in every checkout (local Windows and CI alike),
+# except Windows command scripts. rustfmt keeps the ending it finds, so `cargo fmt --check`
+# gives the same answer everywhere.
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+*.ico binary
+*.png binary
+*.bmp binary
+*.res binary

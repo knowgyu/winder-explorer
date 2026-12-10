@@ -1,0 +1,50 @@
+[package]
+name = "tv-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Throwaway technical-verification spike for Winder (Phase S). Not part of the product workspace."
+build = "build.rs"
+
+# Standalone: not a member of the root workspace (own Cargo.lock, own target/).
+[workspace]
+
+[dependencies]
+windows = { version = "=0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_Xps",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_Environment",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Performance",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+# #[implement] (COM event sinks, S3) expands to ::windows_core paths: direct dependency required.
+# Same version and default features as the copy `windows` already pulls in (approved 2026-12-07).
+windows-core = "=0.101.0"
+
+# Same panic / optimisation settings as the product workspace, so S4 timings are comparable.
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+debug = "line-tables-only"
