@@ -570,6 +570,19 @@ fn header_slots_stay_inside_and_never_overlap_for_any_width() {
     }
 }
 
+/// 좁은 머리 줄: 주소창이 검색창 최소 폭만큼은 남고 검색창이 먼저 준다 (E2E 재확인, 주소창 0 폭 방지).
+#[test]
+fn narrow_header_keeps_the_address_bar_before_the_search_box() {
+    use winder_ui::layout::header_slots;
+    // 머리 줄 300 px: 이동 단추 96 + 여백 뒤 주소창 120 이 먼저 확보되고 검색창은 나머지 (예전 = 주소창 0).
+    let s = header_slots(Rect::new(0, 0, 300, 32), 4, 96, (120, 260));
+    assert!(s.address.width() >= 120, "{s:?}");
+    assert!(s.search.width() < 120, "{s:?}");
+    // 넓으면 예전과 같다 (검색창 = 1/3 범위 안).
+    let wide = header_slots(Rect::new(0, 0, 1200, 32), 4, 96, (120, 260));
+    assert_eq!(wide.search.width(), 260);
+}
+
 /// 같은 너비면 같은 배치 (끌기 후 놓은 결과 = 새로 연 창, AC-42-2): 배치는 너비만의 함수.
 #[test]
 fn header_slots_depend_only_on_the_final_rect() {

@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-winder-core = { version = "0.2.0", path = "../winder-core" }
+winder-core = { version = "0.2.1", path = "../winder-core" }
 windows = { version = "0.101.0", features = [
     "Wdk_System_SystemServices",
     "Win32_Foundation",

@@ -1209,6 +1209,8 @@ fn capture_key(hwnd: HWND, target: HWND, vk: u16) -> bool {
     if vk == VK_TAB.0 && !modifiers.ctrl && !modifiers.alt {
         return false; // 대화 키 (다음 컨트롤).
     }
+    // 새 키 입력 = 앞서 잡은 겹침 교체 대기를 버린다 (Esc 취소 뒤 [바꾸기] 로 적용되지 않게).
+    drop_pending(hwnd);
     let plain = !modifiers.ctrl && !modifiers.alt && !modifiers.shift;
     let launch = target == item(hwnd, ID_COMBO);
     if plain && vk == VK_ESCAPE.0 {
@@ -1294,10 +1296,22 @@ fn capture_app_key(hwnd: HWND, pressed: KeyChord) {
     refresh(hwnd);
 }
 
+fn drop_pending(hwnd: HWND) {
+    DIALOG.with(|d| {
+        if let Some(dialog) = d.borrow_mut().as_mut() {
+            dialog.pending = None;
+        }
+    });
+    enable(hwnd, ID_REPLACE, false);
+}
+
 /// [바꾸기]: 겹치는 다른 동작에서 빼고 이 동작에 준다.
 fn replace_pending(hwnd: HWND) {
     let pending = DIALOG.with(|d| d.borrow_mut().as_mut().and_then(|d| d.pending.take()));
-    let Some(p) = pending else {
+    enable(hwnd, ID_REPLACE, false);
+    // 잡은 뒤 다른 줄을 골랐으면 교체하지 않는다 (잡은 줄에만 적용).
+    let Some(p) = pending.filter(|p| selected_action(hwnd) == Some((p.action, p.slot))) else {
+        hint(hwnd, text(StrKey::KeysCaptureHint));
         return;
     };
     apply(|s| {

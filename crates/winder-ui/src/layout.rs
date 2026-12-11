@@ -469,7 +469,8 @@ pub struct HeaderSlots {
 }
 
 /// 머리 줄 배치: [이동 단추][주소창 ......][검색창]. 검색창 = 머리 줄 1/3 (`search_range` = 최소 · 최대 px).
-/// 좁아지면 주소창 → 검색창 순으로 줄고, 세 칸은 항상 `area` 안에서 겹치지 않는다 (US-42 AC-42-1).
+/// 좁아지면 주소창이 먼저 줄되 검색창 최소 폭만큼은 남기고, 그다음 검색창이 준다 (주소창이 0 이 되어
+/// 사라지지 않게, E2E 재확인). 세 칸은 항상 `area` 안에서 겹치지 않는다 (US-42 AC-42-1).
 pub fn header_slots(area: Rect, pad: i32, nav_width: i32, search_range: (i32, i32)) -> HeaderSlots {
     let top = area.top + pad;
     let bottom = (area.bottom - pad).max(top);
@@ -477,7 +478,9 @@ pub fn header_slots(area: Rect, pad: i32, nav_width: i32, search_range: (i32, i3
     let right = (area.right - pad).max(left);
     let nav_right = (left + nav_width).min(right);
     let (min, max) = search_range;
-    let search_width = (area.width() / 3).clamp(min, max.max(min));
+    let address_floor = min.max(0);
+    let room = (right - nav_right - 2 * pad - address_floor).max(0);
+    let search_width = (area.width() / 3).clamp(min, max.max(min)).min(room);
     let search_left = (right - search_width).max(nav_right);
     let address_left = (nav_right + pad).min(search_left);
     let address_right = (search_left - pad).max(address_left);

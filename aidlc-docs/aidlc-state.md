@@ -4,7 +4,7 @@
 - **Project Type**: Brownfield
 - **Cycle**: 2 (사용자 피드백 반영, GitHub knowgyu/winder-explorer 이슈 #1 ~ #6). 1 사이클 (v0.1.0) 상태 = `aidlc-docs/aidlc-state-cycle1.md`
 - **Start Date**: 2026-12-11T03:37:42Z
-- **Current Stage**: OPERATIONS - Deployment (v0.2.0 공개 Release)
+- **Current Stage**: 2 사이클 완료 (v0.2.0 게시, 이슈 #1 ~ #6 닫음)
 
 ## Workspace State
 - **Existing Code**: Yes

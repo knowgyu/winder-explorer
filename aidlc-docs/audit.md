@@ -2359,3 +2359,48 @@ Winder같은거 어때"
 **Context**: CONSTRUCTION - Build and Test 완료 → v0.2.0 배포
 
 ---
+
+## Deployment Execution - v0.2.0 (2 사이클, 일괄 위임)
+**Timestamp**: 2026-12-11T05:45:00Z
+**User Input**: (일괄 위임 2026-12-11T03:46:01Z 범위)
+**AI Response**: "공개 저장소 v0.2.0 Release 게시 (워크플로 성공, SHA-256 일치, 실행 확인). 이슈 #2 · #3 · #4 · #6 닫음, 열린 이슈 0. 2 사이클 완료"
+**Context**: OPERATIONS - Deployment Execution 완료, workflow 완료
+
+---
+## 사용자 입력 (hook 자동 기록)
+**Timestamp**: 2026-12-11T06:42:17Z
+**User Input**: "벌써 다 했어?"
+**Context**: 2 사이클 완료 (v0.2.0 게시, 이슈 #1 ~ #6 닫음) · UserPromptSubmit hook
+
+---
+
+## 사용자 입력 (hook 자동 기록)
+**Timestamp**: 2026-12-11T06:42:44Z
+**User Input**: "지금 다시 더 테스트해봐"
+**Context**: 2 사이클 완료 (v0.2.0 게시, 이슈 #1 ~ #6 닫음) · UserPromptSubmit hook
+
+---
+
+
+## Build and Test - E2E 재확인 (2 사이클 이후)
+**Timestamp**: 2026-12-11T06:42:44Z
+**User Input**: (hook 기록 2026-12-11T06:42:44Z)
+**AI Response**: "화면 조작 권한 요청 불가 (원격 제어 중, PC 잠금). 창 메시지 주입 + PrintWindow 캡처로 E-16 ~ E-20 재확인. 결함 2건 수정 (D-E2E-01 설정 창 Esc 뒤 [바꾸기] 남음, D-E2E-02 좁은 머리 줄에서 주소창 0 폭). check.ps1 통과 737 / 0 / 4. 알려진 항목 K-E2E-01 ~ 04 기록. 사용자 설정 파일은 시험 전 값으로 되돌리고 시험 세션 파일 정리. private 저장소 커밋 · push, 공개 게시는 질문"
+**Context**: 2 사이클 완료 후 추가 시험 요청, build-and-test-summary.md 에 결과 추가
+
+---
+## 사용자 입력 (hook 자동 기록)
+**Timestamp**: 2026-12-11T08:40:00Z
+**User Input**: "네네 공개해서 게시해주시고, 또 뭘 해야할까요?"
+**Context**: 2 사이클 완료 (v0.2.0 게시, 이슈 #1 ~ #6 닫음) · UserPromptSubmit hook
+
+---
+
+
+## Deployment Execution - v0.2.1 게시
+**Timestamp**: 2026-12-11T08:40:00Z
+**User Input**: (hook 기록 2026-12-11T08:40:00Z)
+**AI Response**: "버전 0.2.1 로 올림 (Cargo.toml 4개, Cargo.lock), tools/check.ps1 통과. private 커밋 · push 뒤 tools/publish-public.ps1 -Tag v0.2.1 -Push 로 공개 저장소 반영, Release workflow 실행 · exe 검증 · 게시 진행"
+**Context**: E2E 재확인 수정 2건 (D-E2E-01 설정 창 Esc 뒤 [바꾸기], D-E2E-02 좁은 머리 줄 주소창) 게시
+
+---
