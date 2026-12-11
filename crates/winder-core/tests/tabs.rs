@@ -43,6 +43,27 @@ fn new_tab_copies_location_and_keeps_the_old_tab() {
 }
 
 #[test]
+fn new_tab_keeps_the_address_description() {
+    let mut state = new_state();
+    arrive(&mut state, &folder(1));
+    state.panes[0].address.described = Some((
+        folder(1),
+        winder_core::address::Description {
+            crumbs: Vec::new(),
+            edit_text: "C:\\폴더 1".to_owned(),
+        },
+    ));
+    reduce(&mut state, Command::NewTab);
+    let pane = state.pane(P0).expect("pane");
+    assert_eq!(
+        pane.address
+            .description_for(&folder(1))
+            .map(|d| d.edit_text.as_str()),
+        Some("C:\\폴더 1")
+    );
+}
+
+#[test]
 fn switching_tabs_restores_each_tab_location_and_layout() {
     let mut state = new_state();
     arrive(&mut state, &folder(1));

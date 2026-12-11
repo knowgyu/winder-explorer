@@ -2535,3 +2535,41 @@ Winder같은거 어때"
 **Context**: CONSTRUCTION - Build and Test 완료 → Deployment Execution v0.3.0 (게시는 사용자 사전 위임 '다 푸시하고 릴리즈 태그 뭐 다 알아서 해')
 
 ---
+
+## Deployment Execution - v0.3.0 게시
+**Timestamp**: 2026-12-11T14:40:00Z
+**User Input**: (위임 진행, 새 입력 없음. 게시 권한 = 사용자 사전 위임)
+**AI Response**: "publish-public.ps1 로 공개 저장소 반영 · 태그 push, Release 워크플로 성공, exe 해시 일치 · 실행 확인, Latest 게시. 3 사이클 완료"
+**Context**: OPERATIONS - Deployment Execution 완료, workflow 완료
+
+---
+## 사용자 입력 (hook 자동 기록)
+**Timestamp**: 2026-12-11T12:12:18Z
+**User Input**: "다시 한번 리뷰하면서 왜 느려졌는지 등등 조사해"
+**Context**: COMPLETED (3 사이클, v0.3.0 게시) · UserPromptSubmit hook
+
+---
+
+
+## 재검토 · 시작 시간 조사 (3 사이클 이후)
+**Timestamp**: 2026-12-11T12:12:18Z
+**User Input**: (hook 기록 2026-12-11T12:12:18Z)
+**AI Response**: "시작 시간 증가는 코드 회귀 아님 (같은 조건 v0.2.1 281.8 ms · v0.3.0 282.4 ms, 화면 잠김 · 원격 연결로 DwmFlush 약 250 ms). 측정 스크립트에 합성 시간 경고 추가. 재검토로 새 탭 위치 표시 빈 결함 수정 + 시험, 드문 경합 K-C3-05 기록. check.ps1 통과"
+**Context**: 3 사이클 완료 후 재검토 (게시 안 함)
+
+---
+## 사용자 입력 (hook 자동 기록)
+**Timestamp**: 2026-12-11T14:08:11Z
+**User Input**: "응? 공개게시하고 저거 왜 첫 시작 느려졓는지 파악 ㄱ"
+**Context**: COMPLETED (3 사이클, v0.3.0 게시) · UserPromptSubmit hook
+
+---
+
+
+## Deployment Execution - v0.3.1 게시 · 첫 시작 조사
+**Timestamp**: 2026-12-11T14:08:11Z
+**User Input**: (hook 기록 2026-12-11T14:08:11Z)
+**AI Response**: "버전 0.3.1 (새 탭 주소 설명 복사 수정 + 시작 측정 경고), check.ps1 통과. private push 후 publish-public.ps1 -Tag v0.3.1 로 공개 게시. 이어서 첫 시작 지연 원인 조사"
+**Context**: 3 사이클 이후 유지보수 릴리스
+
+---

@@ -113,6 +113,20 @@ function Get-Column {
 $existing = 0
 if (Test-Path -LiteralPath $Out) { $existing = @(Import-Csv -LiteralPath $Out).Count }
 
+# 측정 환경 점검: 화면 합성 (DWM) 한 프레임 시간. 화면 잠김 · 원격 연결 · 절전에서는 수백 ms 로 느려져 첫 프레임
+# (DwmFlush 포함) 이 코드와 무관하게 늘어난다 (3 사이클 K-C3-04 조사 결과).
+Add-Type -Namespace WinderMeasure -Name Dwm -MemberDefinition '[DllImport("dwmapi.dll")] public static extern int DwmFlush();' -ErrorAction SilentlyContinue
+$flush = foreach ($n in 1..10) {
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    [void][WinderMeasure.Dwm]::DwmFlush()
+    $sw.Elapsed.TotalMilliseconds
+}
+$flushMedian = ($flush | Sort-Object)[5]
+Write-Host ('== 화면 합성 한 프레임 (DwmFlush 중앙값): {0:N1} ms' -f $flushMedian)
+if ($flushMedian -gt 40) {
+    Write-Host '   경고: 화면 합성이 느림 (화면 잠김 · 원격 연결 · 절전 추정). 첫 프레임 값은 기준 판정에 쓰지 말 것' -ForegroundColor Yellow
+}
+
 Write-Host "== 측정 $Runs 회: $Exe" -ForegroundColor Cyan
 Write-Host "   CSV: $Out"
 $failedRuns = 0
