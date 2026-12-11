@@ -27,7 +27,10 @@ fn main() {
         let icon = dir.join("res").join("winder.ico");
         println!("cargo:rerun-if-changed={}", icon.display());
         let ico = std::fs::read(&icon).expect("res/winder.ico 읽기");
-        let res = icon_res(&ico).expect("res/winder.ico 형식");
+        let mut res = icon_res(&ico).expect("res/winder.ico 형식");
+        // 파일 속성의 파일 · 제품 버전 (K-C3-06): 패키지 버전에서 만든다.
+        let version = std::env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION");
+        push_resource(&mut res, RT_VERSION, 1, 0x0030, &version_info(&version));
         let out =
             PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("winder-icon.res");
         std::fs::write(&out, res).expect(".res 쓰기");
@@ -39,6 +42,97 @@ fn main() {
 const ICON_GROUP_ID: u16 = 1;
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
+const RT_VERSION: u16 = 16;
+
+/// `VS_VERSIONINFO` 바이트 ("0.3.2" → 파일 · 제품 버전 0.3.2.0, 영어 · 유니코드 문자열 표).
+fn version_info(version: &str) -> Vec<u8> {
+    let mut parts = version
+        .split(['.', '-', '+'])
+        .map(|p| p.parse::<u16>().unwrap_or(0));
+    let [major, minor, patch] = [(); 3].map(|_| parts.next().unwrap_or(0));
+    let ms = (u32::from(major) << 16) | u32::from(minor);
+    let ls = u32::from(patch) << 16;
+    let mut fixed = Vec::new();
+    for value in [
+        0xFEEF_04BD, // 서명
+        0x0001_0000, // 구조 버전
+        ms,
+        ls,
+        ms,
+        ls,
+        0x3F,        // 플래그 마스크
+        0,           // 플래그
+        0x0004_0004, // VOS_NT_WINDOWS32
+        1,           // VFT_APP
+        0,
+        0,
+        0,
+    ] {
+        fixed.extend_from_slice(&u32::to_le_bytes(value));
+    }
+    let text = |key: &str, value: &str| {
+        let wide = utf16z(value);
+        version_node(key, &wide, (wide.len() / 2) as u16, true, &[])
+    };
+    let strings = [
+        text("CompanyName", "Winder"),
+        text("FileDescription", "Winder"),
+        text("FileVersion", version),
+        text("InternalName", "winder"),
+        text("LegalCopyright", "MIT License"),
+        text("OriginalFilename", "winder.exe"),
+        text("ProductName", "Winder"),
+        text("ProductVersion", version),
+    ];
+    let table = version_node("040904b0", &[], 0, true, &strings);
+    let string_info = version_node("StringFileInfo", &[], 0, true, &[table]);
+    let translation = [0x09u8, 0x04, 0xB0, 0x04]; // 0x0409 · 1200 (유니코드)
+    let var = version_node("Translation", &translation, 4, false, &[]);
+    let var_info = version_node("VarFileInfo", &[], 0, true, &[var]);
+    version_node(
+        "VS_VERSION_INFO",
+        &fixed,
+        52,
+        false,
+        &[string_info, var_info],
+    )
+}
+
+/// 버전 리소스 블록 1개 (길이 · 값 길이 · 종류 + 이름 + 4바이트 정렬 + 값 + 하위 블록).
+fn version_node(
+    key: &str,
+    value: &[u8],
+    value_len: u16,
+    text: bool,
+    children: &[Vec<u8>],
+) -> Vec<u8> {
+    let mut node = vec![0u8; 6];
+    node.extend_from_slice(&utf16z(key));
+    pad4(&mut node);
+    node.extend_from_slice(value);
+    for child in children {
+        pad4(&mut node);
+        node.extend_from_slice(child);
+    }
+    let len = node.len() as u16;
+    node[0..2].copy_from_slice(&len.to_le_bytes());
+    node[2..4].copy_from_slice(&value_len.to_le_bytes());
+    node[4..6].copy_from_slice(&u16::from(text).to_le_bytes());
+    node
+}
+
+fn utf16z(text: &str) -> Vec<u8> {
+    text.encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+fn pad4(bytes: &mut Vec<u8>) {
+    while !bytes.len().is_multiple_of(4) {
+        bytes.push(0);
+    }
+}
 
 /// .ico 바이트 → .res 바이트 (빈 머리 + 이미지마다 `RT_ICON` + `RT_GROUP_ICON` 1개). 형식이 틀리면 `None`.
 fn icon_res(ico: &[u8]) -> Option<Vec<u8>> {

@@ -2573,3 +2573,26 @@ Winder같은거 어때"
 **Context**: 3 사이클 이후 유지보수 릴리스
 
 ---
+
+## 첫 시작 지연 조사 결과 · v0.3.1 게시 완료
+**Timestamp**: 2026-12-11T14:25:00Z
+**User Input**: (hook 기록 2026-12-11T14:08:11Z)
+**AI Response**: "v0.3.1 게시 (Latest, exe 해시 일치 · 실행 확인). 화면 갱신 정상 상태 재측정 = v0.2.1 132.2 / v0.3.0 130.0 / v0.3.1 132.8 ms, 코드 회귀 없음. 실제 체감 첫 실행 지연 = Defender 클라우드 분석 (새 해시 첫 실행 1.4 ~ 5.8 s, 두 번째 약 125 ms, 이벤트 2050 · 2010) + 브라우저 다운로드 파일 SmartScreen 확인 창. K-C3-06 기록"
+**Context**: 유지보수 릴리스 · 시작 시간 조사
+
+---
+## 사용자 입력 (hook 자동 기록)
+**Timestamp**: 2026-12-11T15:19:22Z
+**User Input**: "Yes, add it"
+**Context**: COMPLETED (3 사이클, v0.3.0 게시) · UserPromptSubmit hook
+
+---
+
+
+## exe 버전 정보 추가 · v0.3.2 게시
+**Timestamp**: 2026-12-11T15:19:22Z
+**User Input**: (hook 기록 2026-12-11T15:19:22Z)
+**AI Response**: "build.rs 에 RT_VERSION 리소스 생성 추가 (패키지 버전 → 파일 · 제품 버전, 추가 crate 없음). 파일 속성 FileVersion 0.3.2 확인, check.ps1 통과. 0.3.2 로 올려 private push · 공개 게시"
+**Context**: 유지보수 릴리스 (K-C3-06 일부 해결)
+
+---
