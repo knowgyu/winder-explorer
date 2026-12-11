@@ -316,7 +316,7 @@ pub(crate) fn register_u4_classes() -> AppResult<()> {
     register_class(
         CLASS_SIDE_PANEL,
         Some(side_panel::side_panel_proc),
-        WNDCLASS_STYLES(0),
+        RESIZE_REDRAW,
     )?;
     register_class(
         CLASS_SIDE_DIVIDER,
@@ -324,6 +324,12 @@ pub(crate) fn register_u4_classes() -> AppResult<()> {
         WNDCLASS_STYLES(0),
     )
 }
+
+/// 그릴 때 너비로 배치를 계산하는 자식 창 클래스 스타일: 크기가 바뀌면 전체를 다시 그린다 (FR-31, 이슈 #5).
+pub(crate) const RESIZE_REDRAW: WNDCLASS_STYLES = WNDCLASS_STYLES(
+    windows::Win32::UI::WindowsAndMessaging::CS_HREDRAW.0
+        | windows::Win32::UI::WindowsAndMessaging::CS_VREDRAW.0,
+);
 
 /// 이 exe 모듈 핸들.
 pub(crate) fn instance() -> AppResult<HINSTANCE> {

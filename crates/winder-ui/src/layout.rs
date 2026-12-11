@@ -440,3 +440,34 @@ fn inset(rect: Rect, by: i32) -> Rect {
         (rect.bottom - by).max(top),
     )
 }
+
+/// pane 머리 줄 칸 (이동 단추 · 주소창 · 검색창, FR-31).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeaderSlots {
+    /// 이동 단추.
+    pub nav: Rect,
+    /// 주소창.
+    pub address: Rect,
+    /// 검색창.
+    pub search: Rect,
+}
+
+/// 머리 줄 배치: [이동 단추][주소창 ......][검색창]. 검색창 = 머리 줄 1/3 (`search_range` = 최소 · 최대 px).
+/// 좁아지면 주소창 → 검색창 순으로 줄고, 세 칸은 항상 `area` 안에서 겹치지 않는다 (US-42 AC-42-1).
+pub fn header_slots(area: Rect, pad: i32, nav_width: i32, search_range: (i32, i32)) -> HeaderSlots {
+    let top = area.top + pad;
+    let bottom = (area.bottom - pad).max(top);
+    let left = (area.left + pad).min(area.right);
+    let right = (area.right - pad).max(left);
+    let nav_right = (left + nav_width).min(right);
+    let (min, max) = search_range;
+    let search_width = (area.width() / 3).clamp(min, max.max(min));
+    let search_left = (right - search_width).max(nav_right);
+    let address_left = (nav_right + pad).min(search_left);
+    let address_right = (search_left - pad).max(address_left);
+    HeaderSlots {
+        nav: Rect::new(left, top, nav_right, bottom),
+        address: Rect::new(address_left, top, address_right, bottom),
+        search: Rect::new(search_left, top, right, bottom),
+    }
+}

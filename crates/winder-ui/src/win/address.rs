@@ -174,7 +174,7 @@ pub(crate) struct AddressBar {
 
 /// 창 클래스 등록 (주소창 · 완성 목록).
 pub(crate) fn register_classes() -> AppResult<()> {
-    register_class(CLASS_ADDRESS_BAR, Some(address_proc), WNDCLASS_STYLES(0))?;
+    register_class(CLASS_ADDRESS_BAR, Some(address_proc), super::RESIZE_REDRAW)?;
     register_class(CLASS_COMPLETION_LIST, Some(list_proc), WNDCLASS_STYLES(0))
 }
 

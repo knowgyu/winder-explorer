@@ -542,3 +542,39 @@ mod side_panel {
         assert_eq!(reserve_side(&mut layout, 320, 96), None);
     }
 }
+
+/// 머리 줄 세 칸은 어떤 너비에서도 머리 줄 안에 있고 서로 겹치지 않으며 왼쪽부터 순서대로 (FR-31, AC-42-1).
+#[test]
+fn header_slots_stay_inside_and_never_overlap_for_any_width() {
+    use winder_ui::layout::header_slots;
+    for dpi_scale in [1, 2] {
+        for width in (0..1600).step_by(7) {
+            let area = Rect::new(37, 40, 37 + width, 40 + 32 * dpi_scale);
+            let s = header_slots(
+                area,
+                4 * dpi_scale,
+                96 * dpi_scale,
+                (120 * dpi_scale, 260 * dpi_scale),
+            );
+            for r in [s.nav, s.address, s.search] {
+                assert!(
+                    r.left >= area.left && r.right <= area.right.max(area.left),
+                    "{width}: {r:?}"
+                );
+                assert!(r.left <= r.right && r.top <= r.bottom, "{width}: {r:?}");
+            }
+            assert!(s.nav.right <= s.address.left, "{width}: {s:?}");
+            assert!(s.address.right <= s.search.left, "{width}: {s:?}");
+        }
+    }
+}
+
+/// 같은 너비면 같은 배치 (끌기 후 놓은 결과 = 새로 연 창, AC-42-2): 배치는 너비만의 함수.
+#[test]
+fn header_slots_depend_only_on_the_final_rect() {
+    use winder_ui::layout::header_slots;
+    let area = Rect::new(0, 0, 700, 32);
+    let first = header_slots(area, 4, 96, (120, 260));
+    let _ = header_slots(Rect::new(0, 0, 300, 32), 4, 96, (120, 260));
+    assert_eq!(header_slots(area, 4, 96, (120, 260)), first);
+}

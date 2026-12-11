@@ -674,11 +674,14 @@ fn set_current(inner: Option<Rc<Inner>>) {
 
 fn register_classes() -> AppResult<()> {
     let plain = WNDCLASS_STYLES(0);
+    // 크기가 바뀌면 전체를 다시 그림 (FR-31, 이슈 #5): 이 창들은 그릴 때 너비로 배치를 계산하므로, 새로 드러난
+    // 부분만 다시 그리면 이전 배치가 남는다.
+    let redraw = super::RESIZE_REDRAW;
     register_class(CLASS_MAIN_WINDOW, Some(main_proc), plain)?;
-    register_class(CLASS_TOOLBAR, Some(toolbar::toolbar_proc), plain)?;
-    register_class(CLASS_NOTICE_BANNER, Some(banner::banner_proc), plain)?;
-    register_class(CLASS_STATUS_BAR, Some(status::status_proc), plain)?;
-    register_class(CLASS_PANE_STATUS, Some(status::strip_proc), plain)?;
+    register_class(CLASS_TOOLBAR, Some(toolbar::toolbar_proc), redraw)?;
+    register_class(CLASS_NOTICE_BANNER, Some(banner::banner_proc), redraw)?;
+    register_class(CLASS_STATUS_BAR, Some(status::status_proc), redraw)?;
+    register_class(CLASS_PANE_STATUS, Some(status::strip_proc), redraw)?;
     register_input_classes()?;
     super::register_u4_classes()
 }
@@ -2751,6 +2754,10 @@ fn layout(inner: &Inner) {
     }
     // U4 (C12 → UP): 오른쪽 패널 · 경계 배치.
     preview_ui::layout(inner, &computed);
+    // 주 창이 직접 그리는 부분 (머리 줄 바탕 · 활성 pane 테두리 · 칸 사이) 은 배치가 바뀌면 이전 그림이 남으므로
+    // 다시 그린다 (FR-31, 이슈 #5). 자식 창은 `WS_CLIPCHILDREN` 으로 빠진다.
+    // SAFETY: 우리 주 창.
+    let _ = unsafe { InvalidateRect(Some(inner.hwnd.get()), None, true) };
 }
 
 /// 배치할 pane 부품 (빌림 없이 창을 옮기려고 복제해 둔 것).
@@ -3245,28 +3252,18 @@ fn layout_input_widgets(inner: &Inner, panes: &[PaneRects], dpi: u32) {
             .get(usize::from(header.pane.0))
             .map(|r| r.header)
             .unwrap_or_default();
-        let pad = scale(HEADER_PAD_DIP, dpi);
-        let top = area.top + pad;
-        let bottom = (area.bottom - pad).max(top);
-        let left = (area.left + pad).min(area.right);
-        let right = (area.right - pad).max(left);
-        let nav_right = (left + NavButtons::width(dpi)).min(right);
-        let search_width = (area.width() / 3).clamp(
-            scale(search_box::MIN_WIDTH_DIP, dpi),
-            scale(search_box::MAX_WIDTH_DIP, dpi),
+        let slots = crate::layout::header_slots(
+            area,
+            scale(HEADER_PAD_DIP, dpi),
+            NavButtons::width(dpi),
+            (
+                scale(search_box::MIN_WIDTH_DIP, dpi),
+                scale(search_box::MAX_WIDTH_DIP, dpi),
+            ),
         );
-        let search_left = (right - search_width).max(nav_right);
-        let address_left = (nav_right + pad).min(search_left);
-        let address_right = (search_left - pad).max(address_left);
-        header
-            .nav
-            .layout(Rect::new(left, top, nav_right, bottom), dpi);
-        header
-            .address
-            .layout(Rect::new(address_left, top, address_right, bottom), dpi);
-        header
-            .search
-            .layout(Rect::new(search_left, top, right, bottom), dpi);
+        header.nav.layout(slots.nav, dpi);
+        header.address.layout(slots.address, dpi);
+        header.search.layout(slots.search, dpi);
     }
 }
 

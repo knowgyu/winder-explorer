@@ -16,6 +16,7 @@ Windows 11 용 파일 탐색기 (Rust, Win32 · COM 공개 API 만 사용). 설�
 ## 라이선스
 
 MIT (`LICENSE`)
+
 ## 현재 상태 - U1 ~ U6 (foundation · navigation · file-operations · column-view · split-view · settings-session)
 
 U1 (기반) 위에 U2 (탐색: 주소창 · 이동 · 보기 · 필터 · 검색 · zip) 와 U3 (파일 조작: 명령 모음 단추 · 클립보드 · 실행 취소 · 드래그 · 드롭) 에 U4 (칼럼뷰 · 미리보기 창 · 세부 정보 창) , U5 (1 ~ 4분할), U6 (설정 화면 · 마지막 레이아웃 · 세션 복원) 이 더해진 상태입니다.

@@ -299,7 +299,7 @@ pub(crate) fn enumerate_with(
 ) -> AppResult<Vec<Item>> {
     let folder_pidl = match location {
         Location::ThisPc => Pidl::known_folder(&FOLDERID_ComputerFolder)?,
-        Location::Item { id, .. } => Pidl::from_item_id(id)?,
+        Location::Item { id, .. } => delegate_target(Pidl::from_item_id(id)?),
     };
     // SAFETY: 소유한 올바른 절대 PIDL (빈 PIDL = 바탕 화면도 허용), 바인드 문맥 없음.
     let folder: IShellFolder =
@@ -640,6 +640,45 @@ pub fn resolve_path(
         parent: parent.to_location(),
         item: pidl.to_item_id(),
     })
+}
+
+/// 빠른 액세스 (Frequent Places `{3936E9E4-...}`) · 홈 (`{679F85CB-...}`) 루트 아래 항목의 실제 위치 (FR-30,
+/// 이슈 #1). 이 루트의 항목은 대리 (delegate) 항목이라, 그 PIDL 뒤에 자식 상대 PIDL 을 붙이면 셸이 자식을
+/// 무시하고 대리 항목 자신 (예: 바탕 화면) 으로 해석한다. 그래서 칼럼뷰에서 바탕 화면 → a → b 로 내려가도
+/// 열이 계속 같은 폴더를 보였다. 대리 항목이면 파싱 이름을 다시 해석한 실제 PIDL 을 돌려주고, 아니거나
+/// 해석에 실패하면 받은 PIDL 그대로.
+pub(crate) fn delegate_target(pidl: Pidl) -> Pidl {
+    if !is_delegate_root(&pidl.to_bytes()) {
+        return pidl;
+    }
+    let Ok(name) = pidl.parsing_name() else {
+        return pidl;
+    };
+    parse_name(&name, &name).unwrap_or(pidl)
+}
+
+/// 첫 구간이 빠른 액세스 · 홈 루트 폴더 항목 (`0x1F` + CLSID) 이고 그 아래 구간이 더 있는지.
+pub fn is_delegate_root(bytes: &[u8]) -> bool {
+    /// Frequent Places Folder `{3936E9E4-D92C-4EEE-A85A-BC16D5EA0819}` (GUID 메모리 배치).
+    const FREQUENT_PLACES: [u8; 16] = [
+        0xE4, 0xE9, 0x36, 0x39, 0x2C, 0xD9, 0xEE, 0x4E, 0xA8, 0x5A, 0xBC, 0x16, 0xD5, 0xEA, 0x08,
+        0x19,
+    ];
+    /// 홈 `{679F85CB-0220-4080-B29B-5540CC05AAB6}`.
+    const HOME: [u8; 16] = [
+        0xCB, 0x85, 0x9F, 0x67, 0x20, 0x02, 0x80, 0x40, 0xB2, 0x9B, 0x55, 0x40, 0xCC, 0x05, 0xAA,
+        0xB6,
+    ];
+    let Some(head) = bytes.get(..2) else {
+        return false;
+    };
+    let first = usize::from(u16::from_le_bytes([head[0], head[1]]));
+    if first < 20 || bytes.len() < first + 4 || bytes[2] != 0x1F {
+        return false;
+    }
+    let clsid = &bytes[4..20];
+    let below = u16::from_le_bytes([bytes[first], bytes[first + 1]]) != 0;
+    below && (clsid == FREQUENT_PLACES || clsid == HOME)
 }
 
 /// 셸 이름 해석 (`SHParseDisplayName`, 바탕 화면 기준).

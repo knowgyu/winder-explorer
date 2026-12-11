@@ -23,8 +23,8 @@ use windows::Win32::UI::Controls::EM_SETCUEBANNER;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     EN_CHANGE, ES_AUTOHSCROLL, KillTimer, SendMessageW, SetTimer, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_COMMAND, WM_CTLCOLOREDIT, WM_ERASEBKGND, WM_PAINT, WM_SETFONT, WM_TIMER, WNDCLASS_STYLES,
-    WS_CHILD, WS_CLIPCHILDREN, WS_TABSTOP, WS_VISIBLE,
+    WM_COMMAND, WM_CTLCOLOREDIT, WM_ERASEBKGND, WM_PAINT, WM_SETFONT, WM_TIMER, WS_CHILD,
+    WS_CLIPCHILDREN, WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::HSTRING;
 
@@ -90,7 +90,7 @@ pub(crate) struct SearchBox {
 
 /// 창 클래스 등록.
 pub(crate) fn register_classes() -> AppResult<()> {
-    register_class(CLASS_SEARCH_BOX, Some(search_proc), WNDCLASS_STYLES(0))
+    register_class(CLASS_SEARCH_BOX, Some(search_proc), super::RESIZE_REDRAW)
 }
 
 impl SearchBox {
