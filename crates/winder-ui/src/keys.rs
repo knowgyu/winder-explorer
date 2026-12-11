@@ -236,6 +236,8 @@ pub enum KeyCommand {
         /// 반대 방향.
         reverse: bool,
     },
+    /// 사이드바 숨기기 · 보이기 (U9 FR-37, 화면 계층 설정).
+    ToggleSidebar,
     /// 할 일 없음 → 키를 포커스 컨트롤에 넘긴다 (예: 대기 중도 검색 결과 화면도 아닌 Esc).
     PassThrough,
 }
@@ -281,6 +283,7 @@ pub fn action_command(action: KeyAction, pane: &PaneModel) -> KeyCommand {
         KeyAction::CyclePane { reverse } => send(Command::CyclePane { reverse }),
         // U6 (BR-G-50): 설정 창.
         KeyAction::OpenSettings => send(Command::OpenSettings),
+        KeyAction::ToggleSidebar => KeyCommand::ToggleSidebar,
     }
 }
 

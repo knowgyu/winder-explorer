@@ -530,7 +530,7 @@ pub(crate) fn capture_lost(inner: &Inner) {
 }
 
 /// 반투명 경계 선 창 (주 창 소유 팝업, 입력 통과 · 활성화 안 함).
-fn create_ghost(inner: &Inner, band: Rect) -> Option<windows::Win32::Foundation::HWND> {
+pub(crate) fn create_ghost(inner: &Inner, band: Rect) -> Option<windows::Win32::Foundation::HWND> {
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, LWA_ALPHA, SetLayeredWindowAttributes, WS_EX_LAYERED, WS_EX_NOACTIVATE,
         WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
@@ -583,7 +583,7 @@ fn move_ghost(inner: &Inner, ghost: windows::Win32::Foundation::HWND, drag: &Dra
     place_ghost(inner.hwnd.get(), ghost, rect);
 }
 
-fn place_ghost(
+pub(crate) fn place_ghost(
     owner: windows::Win32::Foundation::HWND,
     ghost: windows::Win32::Foundation::HWND,
     rect: Rect,
@@ -607,7 +607,7 @@ fn place_ghost(
     }
 }
 
-fn destroy_ghost(ghost: Option<windows::Win32::Foundation::HWND>) {
+pub(crate) fn destroy_ghost(ghost: Option<windows::Win32::Foundation::HWND>) {
     if let Some(ghost) = ghost {
         // SAFETY: 우리 경계 선 창.
         let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(ghost) };

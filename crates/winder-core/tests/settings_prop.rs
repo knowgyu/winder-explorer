@@ -105,6 +105,8 @@ fn settings() -> BoxedStrategy<Settings> {
                 start: StartSetting { kind, folder },
                 keys,
                 launch: LaunchSetting { enabled, combo },
+                sidebar: winder_core::sidebar::SidebarSetting::default(),
+                general: winder_core::settings::GeneralSetting::default(),
                 last: LastLayout {
                     layout: LayoutModel {
                         kind: layout,

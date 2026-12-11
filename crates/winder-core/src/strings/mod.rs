@@ -389,6 +389,73 @@ KeysRejected = 0,
 KeysNone = 0,
 /// 저장 단추.
 SettingsSave = 0,
+/// 동작 이름: 사이드바 숨기기 · 보이기 (U9).
+ActionToggleSidebar = 0,
+/// 고정 단추 접근성 이름 (U9, 현재 폴더를 사이드바에 고정).
+SidebarPin = 0,
+/// 고정 해제 단추 접근성 이름 (U9).
+SidebarUnpin = 0,
+// ---------- 설정 화면 (U10) ----------
+/// 설정 범주: 일반 (U10).
+SettingsPageGeneral = 0,
+/// 설정 범주: 보기.
+SettingsPageView = 0,
+/// 설정 범주: 탐색 창.
+SettingsPageSidebar = 0,
+/// 설정 범주: 단축키.
+SettingsPageKeys = 0,
+/// 설정 범주: 실행 단축키.
+SettingsPageLaunch = 0,
+/// 설정 범주: 정보.
+SettingsPageAbout = 0,
+/// 설정 검색 상자 안내.
+SettingsSearch = 0,
+/// 범주 기본값 단추.
+SettingsResetPage = 0,
+/// 복원 방식 이름표.
+SettingsRestoreLabel = 0,
+/// 복원 방식: 묻기.
+RestorePolicyAsk = 0,
+/// 복원 방식: 항상.
+RestorePolicyAlways = 0,
+/// 복원 방식: 안 함.
+RestorePolicyNever = 0,
+/// 레이아웃 기억 체크.
+SettingsRememberLayout = 0,
+/// 기본 보기 이름표.
+SettingsDefaultView = 0,
+/// 따라가기 체크.
+SidebarFollowLabel = 0,
+/// 숨기기 체크.
+SidebarHiddenLabel = 0,
+/// 너비 이름표.
+SidebarWidthLabel = 0,
+/// 너비 오류.
+SidebarWidthInvalid = 0,
+/// 고정 목록 이름표.
+SidebarPinsLabel = 0,
+/// 고정 위로.
+PinMoveUp = 0,
+/// 고정 아래로.
+PinMoveDown = 0,
+/// 고정 제거.
+PinRemove = 0,
+/// 키 잡기 안내.
+KeysCaptureHint = 0,
+/// 행 선택 안내.
+KeysPickRow = 0,
+/// Win 조합 거절.
+KeysWinRejected = 0,
+/// 실행 단축키 잡기 안내.
+LaunchCaptureHint = 0,
+/// 정보: 버전, {0} = 버전.
+AboutVersion = 1,
+/// 정보: 라이선스.
+AboutLicense = 0,
+/// 정보: 설정 폴더.
+AboutOpenSettings = 0,
+/// 정보: 로그 폴더.
+AboutOpenLogs = 0,
 /// 취소 단추.
 SettingsCancel = 0,
 /// 맥락: 전역.

@@ -423,7 +423,7 @@ dependencies = [
 
 [[package]]
 name = "winder-app"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "winder-core",
  "winder-shell",
@@ -432,14 +432,14 @@ dependencies = [
 
 [[package]]
 name = "winder-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "winder-shell"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "winder-core",
  "windows",
@@ -448,7 +448,7 @@ dependencies = [
 
 [[package]]
 name = "winder-ui"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "proptest",
  "winder-core",

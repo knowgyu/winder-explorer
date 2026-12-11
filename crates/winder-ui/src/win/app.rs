@@ -151,6 +151,8 @@ pub mod split_measure;
 pub(crate) mod split_ui;
 // U6 설정 · 세션 화면 연결 (LC-59 ~ 61).
 pub(crate) mod session_ui;
+// U9 사이드바 (FR-36 ~ 39): 너비 끌기 · 숨기기 · 고정.
+pub(crate) mod sidebar_ui;
 use super::preview_host::{self, PreviewHost};
 use crate::ids::{
     IDC_SHOW_MENU_DETAILS_PANE, IDC_SHOW_MENU_PREVIEW_PANE, IDC_VIEW_MENU_COLUMN,
@@ -746,6 +748,7 @@ fn create_inner(config: MainWindowConfig) -> AppResult<Rc<Inner>> {
     )
     .map_err(window_error)?;
     let dpi = window_dpi(hwnd);
+    super::set_app_icon(hwnd, dpi);
     let mut state = WindowState::new(start.clone(), theme_info, DEFAULT_DPI);
     state.dpi = dpi;
     let pane_ids: Vec<PaneId> = state.panes.iter().map(|p| p.id).collect();
@@ -1516,7 +1519,7 @@ fn with_observer(inner: &Inner, f: impl FnOnce(&mut dyn StartupObserver)) {
     }
 }
 
-fn spawn_helper(name: &str, job: impl FnOnce() + Send + 'static) {
+pub(crate) fn spawn_helper(name: &str, job: impl FnOnce() + Send + 'static) {
     let spawned = std::thread::Builder::new()
         .name(name.to_owned())
         .spawn(move || {
@@ -1560,14 +1563,21 @@ fn main_message(inner: &Inner, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             LRESULT(0)
         }
         u::WM_SETCURSOR
-            if (lparam.0 & 0xFFFF) as u32 == u::HTCLIENT && split_ui::set_cursor(inner) =>
+            if (lparam.0 & 0xFFFF) as u32 == u::HTCLIENT
+                && (sidebar_ui::set_cursor(inner) || split_ui::set_cursor(inner)) =>
         {
             LRESULT(1)
         }
+        u::WM_LBUTTONDOWN if sidebar_ui::button_down(inner, x_of(lparam), y_of(lparam)) => {
+            LRESULT(0)
+        }
+        u::WM_MOUSEMOVE if sidebar_ui::mouse_move(inner, x_of(lparam)) => LRESULT(0),
+        u::WM_LBUTTONUP if sidebar_ui::button_up(inner, x_of(lparam)) => LRESULT(0),
         u::WM_LBUTTONDOWN if split_ui::button_down(inner, x_of(lparam), y_of(lparam)) => LRESULT(0),
         u::WM_MOUSEMOVE if split_ui::mouse_move(inner, x_of(lparam), y_of(lparam)) => LRESULT(0),
         u::WM_LBUTTONUP if split_ui::button_up(inner, x_of(lparam), y_of(lparam)) => LRESULT(0),
         u::WM_CAPTURECHANGED => {
+            sidebar_ui::capture_lost();
             split_ui::capture_lost(inner);
             default_proc(hwnd, msg, wparam, lparam)
         }
@@ -1969,6 +1979,7 @@ fn handle_event(inner: &Inner, event: UiEvent) {
             }
             Err(error) => log_debug!("즐겨찾기 위치를 찾지 못했습니다: {error}"),
         },
+        UiEvent::PinRoots(pins, roots) => sidebar_ui::pins_resolved(inner, &pins, roots),
         UiEvent::TreeExpanded => {
             if let Some(tree) = inner.tree() {
                 tree.tree_changed();
@@ -2660,6 +2671,7 @@ fn layout_input(inner: &Inner) -> LayoutInput {
             })
             .collect(),
         split,
+        tree_width_dip: sidebar_ui::width_dip(inner),
     }
 }
 
@@ -2911,6 +2923,19 @@ fn sync_tree(inner: &Inner, target: Option<&Location>) {
         log_info!("표시 옵션 변경으로 폴더 트리 루트를 다시 구성");
     }
     tree.follow(target);
+    arm_tree_follow(inner);
+}
+
+/// 활성 pane 위치를 트리에서 다시 따라간다 (U9: 루트 다시 구성 · 따라가기 다시 켬 뒤).
+pub(crate) fn follow_active_in_tree(inner: &Inner) {
+    let target = inner
+        .state
+        .borrow()
+        .active_pane()
+        .and_then(|p| p.tree_target());
+    if let Some(tree) = inner.tree() {
+        tree.follow(target.as_ref());
+    }
     arm_tree_follow(inner);
 }
 
@@ -3278,11 +3303,16 @@ fn render_input(inner: &Inner) {
             .panes
             .iter()
             .map(|p| {
+                let path = super::nav_buttons::location_path(&p.location);
                 let nav = NavView {
                     back: p.history.can_go_back(),
                     forward: p.history.can_go_forward(),
                     up: p.up_target().is_some(),
                     loading: p.is_loading(),
+                    pinnable: path.is_some(),
+                    pinned: path
+                        .as_deref()
+                        .is_some_and(|x| state.settings.sidebar.is_pinned(x)),
                 };
                 (p.id, nav, AddressView::of(p), SearchView::of(p))
             })
@@ -3452,6 +3482,7 @@ fn run_key_action(inner: &Inner, action: winder_core::keymap::KeyAction, focus: 
             }
         }
         KeyCommand::CycleFocus { reverse } => cycle_area(inner, focus, reverse),
+        KeyCommand::ToggleSidebar => sidebar_ui::toggle(inner),
         KeyCommand::PassThrough => return false,
     }
     true

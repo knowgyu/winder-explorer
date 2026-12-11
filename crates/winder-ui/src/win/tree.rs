@@ -335,6 +335,14 @@ pub(crate) struct NavTree {
     display: Cell<DisplayOptions>,
     /// 진행 중인 따라가기.
     follow: RefCell<Option<Follow>>,
+    /// 따라가기가 자동으로 펼친 노드 (펼친 순서, U9 FR-36: 다른 곳으로 가면 다시 접음).
+    auto_expanded: RefCell<Vec<IShellItem>>,
+    /// 따라가기 켜짐 (U9 FR-36 설정).
+    follow_enabled: Cell<bool>,
+    /// 고정 폴더 루트 (U9 FR-39, 맨 앞): 설정의 경로 목록 · 해석된 위치.
+    pins: RefCell<(Vec<String>, Vec<Location>)>,
+    /// 트리에 넣은 고정 루트 수 (즐겨찾기는 그 뒤에 넣음).
+    pin_roots: Cell<usize>,
 }
 
 impl NavTree {
@@ -393,6 +401,10 @@ impl NavTree {
                 quick_access: RefCell::new(None),
                 display: Cell::new(display),
                 follow: RefCell::new(None),
+                auto_expanded: RefCell::new(Vec::new()),
+                follow_enabled: Cell::new(true),
+                pins: RefCell::new((Vec::new(), Vec::new())),
+                pin_roots: Cell::new(0),
             })
         })
     }
@@ -400,6 +412,26 @@ impl NavTree {
     /// 위치 · 크기.
     pub(crate) fn set_rect(&self, rect: Rect) {
         place(self.hwnd, rect);
+        // U9 FR-37: 숨김 (폭 0) = 창도 숨겨 Tab · 포커스가 가지 않게.
+        super::set_visible(self.hwnd, !rect.is_empty());
+    }
+
+    /// 따라가기 켜기 · 끄기 (U9 FR-36). 끄면 진행 중 따라가기를 버리고 트리는 그대로 둔다.
+    pub(crate) fn set_follow_enabled(&self, enabled: bool) {
+        self.follow_enabled.set(enabled);
+        if !enabled {
+            self.cancel_follow();
+        }
+    }
+
+    /// 고정 폴더 루트 바꾸기 (U9 FR-39). 반환 = 바뀌었는지 (호출 측이 현재 위치를 다시 따라감).
+    pub(crate) fn set_pins(&self, pins: &[String], roots: Vec<Location>) -> bool {
+        if self.pins.borrow().0.as_slice() == pins {
+            return false;
+        }
+        *self.pins.borrow_mut() = (pins.to_vec(), roots);
+        self.rebuild_roots();
+        true
     }
 
     /// 즐겨찾기 루트를 맨 앞에 넣는다 (펼치지 않음: 고정 항목에 응답 없는 네트워크 폴더가 있어도 시작에 영향
@@ -411,8 +443,13 @@ impl NavTree {
         let filter: IShellItemFilter = self.filter.to_interface();
         // SAFETY: 살아 있는 트리, 셸 항목, 문서화된 플래그, 항목 거르개.
         unsafe {
-            self.tree
-                .InsertRoot(0, &item, flags, NSTCRS_VISIBLE.0 as u32, &filter)
+            self.tree.InsertRoot(
+                self.pin_roots.get() as i32,
+                &item,
+                flags,
+                NSTCRS_VISIBLE.0 as u32,
+                &filter,
+            )
         }
         .or_shell("폴더 트리 루트 (즐겨찾기) 넣기")?;
         log_debug!(
@@ -433,7 +470,15 @@ impl NavTree {
         self.filter
             .flags
             .store(enum_flags(display), Ordering::SeqCst);
+        self.rebuild_roots();
+        true
+    }
+
+    /// 루트 다시 구성: [고정 폴더 ...] [즐겨찾기] [내 PC (펼침)] (U9 FR-38 · 39).
+    fn rebuild_roots(&self) {
         self.follow.borrow_mut().take();
+        self.auto_expanded.borrow_mut().clear();
+        self.pin_roots.set(0);
         // SAFETY: 살아 있는 트리의 루트를 모두 뺀다.
         if let Err(error) = unsafe { self.tree.RemoveAllRoots() } {
             log_debug!("폴더 트리 루트 빼기 실패: {error}");
@@ -447,7 +492,59 @@ impl NavTree {
         {
             log_debug!("폴더 트리 루트 (즐겨찾기) 다시 넣기 실패: {error}");
         }
-        true
+        let roots = self.pins.borrow().1.clone();
+        for location in &roots {
+            self.insert_pin(location);
+        }
+    }
+
+    /// 고정 폴더 1개를 고정 루트 끝에 넣는다 (위치는 작업 스레드가 해석, U9 K-U9-02 경로 해석은 UI 밖).
+    fn insert_pin(&self, location: &Location) {
+        let item = match location_pidl(location).and_then(|p| p.shell_item()) {
+            Ok(item) => item,
+            Err(error) => {
+                log_debug!("고정 폴더 항목을 만들지 못함: {error}");
+                return;
+            }
+        };
+        let flags = self.filter.flags.load(Ordering::SeqCst);
+        let filter: IShellItemFilter = self.filter.to_interface();
+        let index = self.pin_roots.get() as i32;
+        // SAFETY: 살아 있는 트리, 셸 항목, 문서화된 플래그, 항목 거르개.
+        let inserted = unsafe {
+            self.tree
+                .InsertRoot(index, &item, flags, NSTCRS_VISIBLE.0 as u32, &filter)
+        };
+        match inserted {
+            Ok(()) => self.pin_roots.set(self.pin_roots.get() + 1),
+            Err(error) => log_debug!("고정 폴더 루트 넣기 실패: {error}"),
+        }
+    }
+    /// 새 따라가기 대상의 조상이 아닌, 따라가기가 펼친 노드를 깊은 것부터 접는다 (U9 FR-36).
+    fn collapse_unrelated(&self, target: Option<&FollowTarget>) {
+        let nodes = self.auto_expanded.borrow().clone();
+        if nodes.is_empty() {
+            return;
+        }
+        let keep = |node: &IShellItem| match target {
+            Some(FollowTarget::Path(target)) => item_path(node)
+                .is_some_and(|p| path_relation(&p, target) != PathRelation::Unrelated),
+            Some(FollowTarget::Chain(chain)) => item_id(node).is_some_and(|id| chain.contains(&id)),
+            None => false,
+        };
+        let collapse = winder_core::sidebar::nodes_to_collapse(&nodes, keep);
+        let state = NSTCIS_EXPANDED.0 as u32;
+        for index in &collapse {
+            // SAFETY: 살아 있는 트리, 우리가 펼친 노드 (없어졌으면 오류 무시).
+            let _ = unsafe { self.tree.SetItemState(&nodes[*index], state, 0) };
+        }
+        let mut kept = self.auto_expanded.borrow_mut();
+        *kept = nodes
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| !collapse.contains(i))
+            .map(|(_, n)| n)
+            .collect();
     }
 
     /// 지금 선택 항목 → 위치 (PIDL + 표시 이름).
@@ -470,7 +567,11 @@ impl NavTree {
     /// 이전 따라가기는 버린다.
     pub(crate) fn follow(&self, location: Option<&Location>) {
         self.cancel_follow();
+        if !self.follow_enabled.get() {
+            return;
+        }
         let target = location.and_then(|location| self.target_of(location));
+        self.collapse_unrelated(target.as_ref());
         match target {
             Some(target) => {
                 *self.follow.borrow_mut() = Some(Follow {
@@ -628,9 +729,12 @@ impl NavTree {
                     // SAFETY: 살아 있는 트리, 셸 항목 (보이는 노드만 펼쳐짐, N18 실측), 문서화된 상태 값 (펼침은 비동기).
                     let _ = unsafe { self.tree.EnsureItemVisible(&node) };
                     // SAFETY: 위와 같음.
-                    if let Err(error) = unsafe { self.tree.SetItemState(&node, state, state) } {
-                        log_debug!("트리 따라가기: 노드를 펼치지 못해 선택 해제 ({error})");
-                        self.cancel_follow();
+                    match unsafe { self.tree.SetItemState(&node, state, state) } {
+                        Ok(()) => self.auto_expanded.borrow_mut().push(node.clone()),
+                        Err(error) => {
+                            log_debug!("트리 따라가기: 노드를 펼치지 못해 선택 해제 ({error})");
+                            self.cancel_follow();
+                        }
                     }
                     return;
                 }
@@ -702,6 +806,13 @@ impl NavTree {
     }
 
     /// `hwnd` 가 트리 창이거나 그 자손인지.
+    /// 키보드 포커스가 트리 안에 있는지 (U9: 숨기기 전 포커스 옮김).
+    pub(crate) fn has_focus(&self) -> bool {
+        // SAFETY: 포커스 창 조회 (UI 스레드).
+        let focus = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() };
+        !focus.is_invalid() && self.contains(focus)
+    }
+
     pub(crate) fn contains(&self, hwnd: HWND) -> bool {
         // SAFETY: 창 핸들 값만 비교한다.
         self.hwnd == hwnd || unsafe { IsChild(self.hwnd, hwnd) }.as_bool()

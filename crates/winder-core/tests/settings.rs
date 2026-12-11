@@ -344,3 +344,52 @@ fn session_from_window_state_marks_parked_panes() {
     assert!(file.pane(PaneId(2)).unwrap().parked);
     assert_eq!(SessionFile::from_toml(&file.to_toml()), Some(file));
 }
+
+/// U10 FR-42: 일반 설정 (레이아웃 기억 · 복원 방식 · 기본 보기 · 마지막 범주) 저장 · 읽기, 1 사이클 파일은 조용히 기본값.
+#[test]
+fn general_settings_round_trip_and_old_files_stay_quiet() {
+    use winder_core::settings::{GeneralSetting, RestorePolicy};
+    let s = Settings {
+        general: GeneralSetting {
+            remember_layout: false,
+            restore: RestorePolicy::Never,
+            default_view: ViewMode::List,
+            settings_page: "keys".into(),
+        },
+        ..Settings::default()
+    };
+    let report = Settings::from_toml(&s.to_toml());
+    assert!(report.replaced.is_empty(), "{:?}", report.replaced);
+    assert_eq!(report.settings.general, s.general);
+
+    let old = Settings::default()
+        .to_toml()
+        .replace("[general]", "[unused]");
+    let report = Settings::from_toml(&old);
+    assert!(
+        !report.replaced.iter().any(|r| r.starts_with("general")),
+        "{:?}",
+        report.replaced
+    );
+    assert_eq!(report.settings.general, GeneralSetting::default());
+}
+
+/// U10 FR-42: 복원 방식 = 항상 · 안 함이면 배너 없이 바로 복원 · 버림.
+#[test]
+fn restore_policy_skips_the_banner() {
+    use winder_core::settings::RestorePolicy;
+    for (policy, expect_restore) in [(RestorePolicy::Always, true), (RestorePolicy::Never, false)] {
+        let mut state = state();
+        state.settings.general.restore = policy;
+        let before = state.notices.len();
+        let fx = reduce(&mut state, Command::RestoreOffered(vec!["1-2.toml".into()]));
+        assert_eq!(state.notices.len(), before);
+        let files = vec!["1-2.toml".to_owned()];
+        let expected = if expect_restore {
+            Effect::RestoreSessions(files)
+        } else {
+            Effect::DiscardSessions(files)
+        };
+        assert!(fx.contains(&expected), "{fx:?}");
+    }
+}

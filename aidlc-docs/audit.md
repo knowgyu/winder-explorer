@@ -2319,3 +2319,43 @@ Winder같은거 어때"
 **Context**: CONSTRUCTION - U7 Functional Design · Code Generation (2 사이클)
 
 ---
+
+## Deployment Pipeline - v0.1.1 게시 (2 사이클, 일괄 위임)
+**Timestamp**: 2026-12-11T04:20:00Z
+**User Input**: (일괄 위임 2026-12-11T03:46:01Z 범위)
+**AI Response**: "Release 워크플로 성공, exe SHA-256 일치 · 실행 확인 후 v0.1.1 게시 (Latest). 이슈 #1 · #5 수정 내용 댓글과 함께 닫음 (화면 확인은 Build and Test 로)"
+**Context**: OPERATIONS - Deployment Pipeline (v0.1.1)
+
+---
+
+## U8 visual - Functional Design · Code Generation (2 사이클, 일괄 위임)
+**Timestamp**: 2026-12-11T04:22:00Z
+**User Input**: (일괄 위임 2026-12-11T03:46:01Z 범위)
+**AI Response**: "앱 아이콘 (.ico 생성, build.rs 에서 .res 직접 생성해 링크 - 추가 crate 없음), 창 아이콘, 디자인 기준 값 · 팔레트 4색, 공통 아이콘 단추 (올림 · 누름 · 포커스), 명령 모음 · 이동 단추 적용. check.ps1 통과, 창 캡처 확인. 수정 중 패닉 1건 (글꼴 캐시 중첩 빌림) 수정"
+**Context**: CONSTRUCTION - U8 visual 완료 → U9 sidebar
+
+---
+
+## U9 sidebar - Functional Design · Code Generation (2 사이클, 일괄 위임)
+**Timestamp**: 2026-12-11T04:35:00Z
+**User Input**: (일괄 위임 2026-12-11T03:46:01Z 범위)
+**AI Response**: "따라가기 완화 (자동 펼침 접기 · 끄기), 너비 끌기 (반투명 선 · 두 번 클릭 기본값) · Ctrl+B 숨기기, 루트 = 고정 폴더 + 자주 사용하는 폴더 + 내 PC, 머리 줄 고정 단추, 설정 [sidebar]. 고정 경로 해석은 작업 스레드 (소스 검사 AC-33-4 지적 반영). 요구와 다른 점 K-U9-01 (우클릭 대신 고정 단추, 순서 = 설정 창) · K-U9-02 (없어진 고정 폴더는 뺌) 기록. check.ps1 통과, 창 캡처 확인. 테스트 실행이 남긴 세션 파일 3개 (이 세션의 강제 종료 창) 삭제"
+**Context**: CONSTRUCTION - U9 sidebar 완료 → U10 settings-v2
+
+---
+
+## U10 settings-v2 - Functional Design · Code Generation (2 사이클, 일괄 위임)
+**Timestamp**: 2026-12-11T05:10:00Z
+**User Input**: (일괄 위임 2026-12-11T03:46:01Z 범위)
+**AI Response**: "설정 창 다시 작성: 범주 6개 + 검색, 즉시 적용 (지금 설정 사본에 항목만 바꿈), 키 잡기 (주 메시지 루프가 먼저 받음, Esc · Backspace · Win 거절), 겹침 안내 + [바꾸기], 범주 기본값, 크기 조절 · 마지막 범주. 새 설정 [general] (레이아웃 기억 · 복원 방식 · 기본 보기). 다른 점 K-U10-01 (칼럼뷰 기본 열 너비 없음) · K-U10-02 (저장 실패 = 주 창 배너). check.ps1 통과, 설정 창 캡처 확인"
+**Context**: CONSTRUCTION - U10 settings-v2 완료 → Build and Test
+
+---
+
+## Build and Test (2 사이클, 일괄 위임)
+**Timestamp**: 2026-12-11T05:25:00Z
+**User Input**: (일괄 위임 2026-12-11T03:46:01Z 범위)
+**AI Response**: "버전 0.2.0. check.ps1 통과 (736 · 0 · 4), 시작 130.1 ms, 분할 · 칼럼뷰 측정 통과, 칼럼뷰 UI 단일 작업 54.9 ms (알려진 K-U5-05, 개선). E2E 추가 항목 E-16 ~ 20 기록. 공개 저장소 v0.2.0 배포 진행"
+**Context**: CONSTRUCTION - Build and Test 완료 → v0.2.0 배포
+
+---

@@ -28,6 +28,7 @@ fn input(width: i32, height: i32, dpi: u32, banner_rows: usize, strips: &[bool])
             },
             ratios: Ratios::default(),
         },
+        tree_width_dip: TREE_WIDTH_DIP,
     }
 }
 
@@ -577,4 +578,35 @@ fn header_slots_depend_only_on_the_final_rect() {
     let first = header_slots(area, 4, 96, (120, 260));
     let _ = header_slots(Rect::new(0, 0, 300, 32), 4, 96, (120, 260));
     assert_eq!(header_slots(area, 4, 96, (120, 260)), first);
+}
+
+/// U9 FR-37: 사이드바 너비 = 입력 너비 (pane 영역 절반까지), 숨김 (0) = 트리 폭 0 · 경계 없음 · pane 영역이
+/// 왼쪽 끝부터.
+#[test]
+fn sidebar_width_and_hidden_state_shape_the_tree() {
+    for dpi in [96, 144] {
+        let wide = main_layout(&LayoutInput {
+            tree_width_dip: 400,
+            ..input(1600, 900, dpi, 0, &[false])
+        });
+        assert_eq!(wide.tree.width(), scale(400, dpi));
+        assert_eq!(wide.pane_area.left, wide.tree.right);
+        let divider = wide.tree_divider.expect("경계");
+        assert!(divider.contains(wide.tree.right, wide.tree.top + 10));
+        let hidden = main_layout(&LayoutInput {
+            tree_width_dip: 0,
+            ..input(1600, 900, dpi, 0, &[false])
+        });
+        assert_eq!(hidden.tree.width(), 0);
+        assert!(hidden.tree_divider.is_none());
+        assert_eq!(hidden.pane_area.left, 0);
+        let narrow = main_layout(&LayoutInput {
+            tree_width_dip: 480,
+            ..input(600, 600, dpi, 0, &[false])
+        });
+        assert!(
+            narrow.tree.width() <= narrow.tree.right.max(1)
+                && narrow.pane_area.width() >= narrow.tree.width()
+        );
+    }
 }

@@ -10,6 +10,7 @@ pub(crate) mod column;
 // U4 (계획 Step C12): 세부 정보 창 내용 (C-26, 트랙 UP).
 pub(crate) mod details;
 pub(crate) mod explorer;
+pub(crate) mod icon_button;
 pub(crate) mod icons;
 pub(crate) mod nav_buttons;
 // U4 (계획 Step C12): 미리보기 처리기 자리 (LC-39 화면 쪽, 트랙 UP). UC ↔ UP 경계 = 이 모듈의 공개 함수.
@@ -97,6 +98,8 @@ pub(crate) enum UiEvent {
     },
     /// 폴더 트리 즐겨찾기 루트 위치 (작업 스레드에서 해석한 PIDL).
     TreeRoot(AppResult<Location>),
+    /// 고정 폴더 해석 끝 (U9 FR-39, 작업 스레드): 요청한 경로 목록 · 찾은 위치 (못 찾은 경로는 빠짐).
+    PinRoots(Vec<String>, Vec<Location>),
     /// 폴더 트리 노드가 늘었음 (`OnAfterExpand` · `OnItemAdded`, 따라가기 계속, U2 BR-N-42).
     TreeExpanded,
     /// U3 파일 조작 화면 사건 (트랙 C1 `app/ops.rs` 가 정의 · 처리, 계획 Step O12 연결).
@@ -519,6 +522,16 @@ impl GdiFont {
         (!font.is_invalid()).then_some(Self(font))
     }
 
+    /// 메시지 글꼴을 키우고 굵기를 바꾼 글꼴 (설정 창 제목 등, U10).
+    pub(crate) fn message_sized(dpi: u32, percent: i32, weight: i32) -> Option<Self> {
+        let mut logfont = message_logfont(dpi)?;
+        logfont.lfHeight = logfont.lfHeight * percent / 100;
+        logfont.lfWeight = weight;
+        // SAFETY: 위에서 채운 LOGFONTW, 결과는 Drop 에서 DeleteObject.
+        let font = unsafe { CreateFontIndirectW(&logfont) };
+        (!font.is_invalid()).then_some(Self(font))
+    }
+
     pub(crate) fn handle(&self) -> HFONT {
         self.0
     }
@@ -633,4 +646,67 @@ pub(crate) fn text_with(
             SelectObject(hdc, previous);
         }
     }
+}
+
+/// exe 의 앱 아이콘 그룹 리소스 번호 (`crates/winder-app/build.rs` 의 `ICON_GROUP_ID`).
+const APP_ICON_ID: usize = 1;
+
+/// 창 제목 표시줄 · 작업 표시줄 · Alt+Tab 아이콘 (FR-32, US-43). 리소스가 없으면 (시험 exe 등) 그대로 둔다.
+/// `LR_SHARED` 라 시스템이 해제한다.
+pub(crate) fn set_app_icon(hwnd: HWND, dpi: u32) {
+    use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED, LoadImageW, SM_CXICON, SM_CXSMICON,
+        SendMessageW, WM_SETICON,
+    };
+    let Ok(module) = instance() else {
+        return;
+    };
+    for (kind, metric) in [(ICON_BIG, SM_CXICON), (ICON_SMALL, SM_CXSMICON)] {
+        // SAFETY: 시스템 지표 조회 (값만 읽음).
+        let size = unsafe { GetSystemMetricsForDpi(metric, dpi) };
+        // SAFETY: 이 exe 모듈의 번호 리소스 (MAKEINTRESOURCE), 공유 아이콘이라 해제하지 않는다.
+        let Ok(icon) = (unsafe {
+            LoadImageW(
+                Some(module),
+                PCWSTR(APP_ICON_ID as *const u16),
+                IMAGE_ICON,
+                size,
+                size,
+                LR_SHARED,
+            )
+        }) else {
+            return;
+        };
+        // SAFETY: 우리 주 창에 아이콘 핸들을 넘긴다 (이전 값은 공유 아이콘이라 버려도 됨).
+        unsafe {
+            SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(kind as usize)),
+                Some(LPARAM(icon.0 as isize)),
+            )
+        };
+    }
+}
+
+/// 만든 글꼴의 실제 글꼴 이름이 `name` 인지 (설치되지 않은 글꼴은 GDI 가 다른 글꼴로 바꿔 만든다).
+pub(crate) fn font_face_is(font: HFONT, name: &str) -> bool {
+    use windows::Win32::Graphics::Gdi::{GetDC, GetTextFaceW, ReleaseDC};
+    let mut buffer = [0u16; 64];
+    // SAFETY: 화면 DC 를 빌려 글꼴을 고르고 이름을 읽은 뒤 이전 글꼴로 돌리고 DC 를 돌려준다.
+    let len = unsafe {
+        let hdc = GetDC(None);
+        if hdc.is_invalid() {
+            return false;
+        }
+        let previous = SelectObject(hdc, HGDIOBJ(font.0));
+        let len = GetTextFaceW(hdc, Some(&mut buffer));
+        SelectObject(hdc, previous);
+        ReleaseDC(None, hdc);
+        len
+    };
+    let len = usize::try_from(len).unwrap_or(0).min(buffer.len());
+    let face = String::from_utf16_lossy(&buffer[..len]);
+    face.trim_end_matches('\0').eq_ignore_ascii_case(name)
 }

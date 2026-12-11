@@ -13,31 +13,26 @@
 //! `on_toolbar_command` → `ops::on_command_button`. 배치 = [`crate::layout::command_bar_layout`] (좁은 창에서
 //! 줄이고 넘치면 뒤에서부터 감춤).
 
-use std::cell::RefCell;
 use std::mem::size_of;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::{
-    CLEARTYPE_QUALITY, CreateFontIndirectW, DEFAULT_CHARSET, DT_CENTER, DrawFocusRect, HDC,
-    LOGFONTW,
-};
+use windows::Win32::Graphics::Gdi::HDC;
 use windows::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, ODS_DISABLED,
-    ODS_FOCUS, ODS_SELECTED, ODT_BUTTON, TTF_IDISHWND, TTF_SUBCLASS, TTM_ADDTOOLW, TTS_ALWAYSTIP,
-    TTS_NOPREFIX, TTTOOLINFOW,
+    DRAWITEMSTRUCT, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, ODT_BUTTON,
+    TTF_IDISHWND, TTF_SUBCLASS, TTM_ADDTOOLW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BN_CLICKED, BS_OWNERDRAW, BS_PUSHBUTTON, SendMessageW, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_COMMAND, WM_CTLCOLORBTN, WM_DRAWITEM, WM_ERASEBKGND, WM_PAINT, WM_SETFONT, WS_CHILD,
-    WS_CLIPCHILDREN, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+    BN_CLICKED, BS_OWNERDRAW, SendMessageW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND,
+    WM_CTLCOLORBTN, WM_DRAWITEM, WM_ERASEBKGND, WM_PAINT, WM_SETFONT, WS_CHILD, WS_CLIPCHILDREN,
+    WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::PWSTR;
 
 use super::app::{self, Inner};
+use super::icon_button;
 use super::{
-    GdiFont, Painter, client_rect, create_window, default_proc, fill, guarded, place, rect_to_win,
-    set_visible, text_with as draw_text,
+    GdiFont, Painter, client_rect, create_window, default_proc, fill, guarded, place, set_visible,
 };
 use crate::geometry::{Rect, scale};
 use crate::ids::{
@@ -53,12 +48,8 @@ use winder_core::strings::{StrKey, text};
 
 /// debug 단추 너비 (DIP).
 /// U6 [설정] 단추 너비 (DIP).
-const SETTINGS_BUTTON_WIDTH_DIP: i32 = 56;
-const VERIFY_BUTTON_WIDTH_DIP: i32 = 72;
-/// 파일 조작 단추 아이콘 글꼴 크기 (DIP).
-const GLYPH_DIP: i32 = 16;
-/// 아이콘 글꼴 (Windows 11 기본 포함, 이동 버튼과 같음).
-const ICON_FONT: &str = "Segoe Fluent Icons";
+const SETTINGS_BUTTON_WIDTH_DIP: i32 = 84;
+const VERIFY_BUTTON_WIDTH_DIP: i32 = 84;
 
 /// 파일 조작 단추 1개 (Windows 11 탐색기 순서 = `IDC_TOOLBAR_FILE_OPS` 순서, BR-O-41).
 struct FileButtonSpec {
@@ -125,11 +116,6 @@ const _: () = {
     }
 };
 
-thread_local! {
-    /// 파일 조작 단추 아이콘 글꼴 (DPI 별, 처음 그릴 때 만듦, UI 스레드 전용).
-    static ICON: RefCell<Option<(u32, GdiFont)>> = const { RefCell::new(None) };
-}
-
 /// 툴바 창 · 단추.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Toolbar {
@@ -167,11 +153,12 @@ impl Toolbar {
             create_window(
                 "Button",
                 text(label),
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_PUSHBUTTON as u32),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32),
                 WINDOW_EX_STYLE::default(),
                 Some(host),
                 id,
             )
+            .inspect(|button| icon_button::track_hover(*button))
         };
         let mut file = [HWND::default(); FILE_BUTTON_COUNT];
         for (slot, spec) in file.iter_mut().zip(&FILE_BUTTONS) {
@@ -183,6 +170,7 @@ impl Toolbar {
                 Some(host),
                 spec.id,
             )?;
+            icon_button::track_hover(*slot);
         }
         // 도구 설명 창은 툴바 창이 소유해 주 창과 함께 없어진다 (보관할 필요 없음).
         create_tips(host, &file);
@@ -345,79 +333,45 @@ fn create_tips(host: HWND, buttons: &[HWND; FILE_BUTTON_COUNT]) {
     }
 }
 
-/// 아이콘 글꼴 (`Segoe Fluent Icons`, `dpi` 크기).
-fn icon_font(dpi: u32) -> Option<GdiFont> {
-    let mut logfont = LOGFONTW {
-        lfHeight: -scale(GLYPH_DIP, dpi),
-        lfCharSet: DEFAULT_CHARSET,
-        lfQuality: CLEARTYPE_QUALITY,
-        ..Default::default()
-    };
-    for (slot, unit) in logfont.lfFaceName.iter_mut().zip(ICON_FONT.encode_utf16()) {
-        *slot = unit;
-    }
-    // SAFETY: 위에서 채운 LOGFONTW (이름은 NUL 로 끝남: 32칸 중 앞부분만 채움), 결과는 GdiFont 가 지운다.
-    let font = unsafe { CreateFontIndirectW(&logfont) };
-    (!font.is_invalid()).then_some(GdiFont(font))
-}
-
-/// 아이콘 글꼴로 `f` 를 부른다 (DPI 가 바뀌면 다시 만듦, 만들지 못하면 `None`).
-fn with_icon_font<R>(dpi: u32, f: impl FnOnce(Option<&GdiFont>) -> R) -> R {
-    ICON.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        if slot.as_ref().is_none_or(|(d, _)| *d != dpi) {
-            *slot = icon_font(dpi).map(|font| (dpi, font));
-        }
-        f(slot.as_ref().map(|(_, font)| font))
+/// 메뉴 · 설정 · 검증 단추 내용 (아이콘 + 글자 + 메뉴면 아래 화살표, FR-34).
+fn menu_face(id: u16) -> Option<(char, StrKey, bool)> {
+    Some(match id {
+        IDC_TOOLBAR_VIEW => ('\u{E8A9}', StrKey::CommandView, true),
+        IDC_TOOLBAR_SORT => ('\u{E8CB}', StrKey::CommandSort, true),
+        IDC_TOOLBAR_GROUP => ('\u{E8FD}', StrKey::CommandGroup, true),
+        IDC_TOOLBAR_SHOW => ('\u{E7B3}', StrKey::CommandShow, true),
+        IDC_TOOLBAR_LAYOUT => ('\u{E80A}', StrKey::LayoutMenu, true),
+        IDC_TOOLBAR_SETTINGS => ('\u{E713}', StrKey::Settings, false),
+        IDC_TOOLBAR_VERIFY => ('\u{E9D9}', StrKey::CommandVerify, true),
+        _ => return None,
     })
 }
 
-/// 파일 조작 단추 그리기 (`WM_DRAWITEM`): 바탕 · 아이콘 글자 = 팔레트 색, 키보드 포커스 표시.
-fn draw_file_button(inner: &Inner, item: &DRAWITEMSTRUCT) {
+/// 단추 그리기 (`WM_DRAWITEM`, [`icon_button::paint`]): 파일 조작 = 아이콘만, 나머지 = 아이콘 + 글자.
+fn draw_button(inner: &Inner, item: &DRAWITEMSTRUCT) {
     if item.CtlType != ODT_BUTTON {
         return;
     }
-    let Some(glyph) = glyph(item.CtlID) else {
+    let id = item.CtlID as u16;
+    let face = if let Some(glyph) = glyph(item.CtlID) {
+        icon_button::Face {
+            glyph: Some(glyph),
+            label: None,
+            chevron: false,
+        }
+    } else if let Some((glyph, label, chevron)) = menu_face(id) {
+        icon_button::Face {
+            glyph: Some(glyph),
+            label: Some(text(label)),
+            chevron,
+        }
+    } else {
         return;
     };
     let palette = inner.palette();
-    let rc = item.rcItem;
-    let rect = Rect::new(rc.left, rc.top, rc.right, rc.bottom);
-    let pressed = item.itemState.0 & ODS_SELECTED.0 != 0;
-    let disabled = item.itemState.0 & ODS_DISABLED.0 != 0;
-    fill(
-        item.hDC,
-        rect,
-        if pressed {
-            palette.selection
-        } else {
-            palette.background
-        },
-    );
-    let color = if disabled {
-        palette.secondary_text
-    } else if pressed {
-        palette.selection_text
-    } else {
-        palette.text
-    };
     let dpi = inner.dpi();
-    with_icon_font(dpi, |font| {
-        draw_text(item.hDC, &glyph.to_string(), rect, color, font, DT_CENTER);
-    });
-    if item.itemState.0 & ODS_FOCUS.0 != 0 {
-        let inset = scale(3, dpi);
-        let focus = rect_to_win(Rect::new(
-            rect.left + inset,
-            rect.top + inset,
-            rect.right - inset,
-            rect.bottom - inset,
-        ));
-        // SAFETY: 그리는 중인 단추 DC 에 키보드 포커스 표시 (시스템 표시 방식).
-        let _ = unsafe { DrawFocusRect(item.hDC, &focus) };
-    }
+    inner.with_font(|font| icon_button::paint(item, face, &palette, palette.surface, dpi, font));
 }
-
 /// 툴바 창 프로시저.
 pub(crate) extern "system" fn toolbar_proc(
     hwnd: HWND,
@@ -437,11 +391,7 @@ fn handle(inner: &Inner, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
     match msg {
         WM_ERASEBKGND => {
             let palette = inner.palette();
-            fill(
-                HDC(wparam.0 as *mut _),
-                client_rect(hwnd),
-                palette.background,
-            );
+            fill(HDC(wparam.0 as *mut _), client_rect(hwnd), palette.surface);
             LRESULT(1)
         }
         WM_PAINT => {
@@ -464,7 +414,7 @@ fn handle(inner: &Inner, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
         WM_DRAWITEM => {
             // SAFETY: WM_DRAWITEM 의 lparam 은 호출 동안 유효한 DRAWITEMSTRUCT 포인터.
             let item = unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) };
-            draw_file_button(inner, item);
+            draw_button(inner, item);
             LRESULT(1)
         }
         WM_COMMAND => {

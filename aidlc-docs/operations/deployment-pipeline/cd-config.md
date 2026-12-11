@@ -40,3 +40,7 @@ git push origin v0.1.0
 | 2026-12-10T22:46Z | 태그를 `ca1a951` 로 다시 만들어 push → Release 워크플로 성공 (초안) |
 | 2026-12-10T22:57Z | 첨부 exe 내려받기 → SHA-256 일치, 실행 · 세션 파일 · 정상 종료 확인 → 게시 (Latest) |
 | 2026-12-10T23:5xZ | 공개 저장소 `knowgyu/winder-explorer` 새로 만듦 (사용자 결정 2026-12-10T23:42:09Z). 강의 자료 (`.aidlc-rule-details/` · `.claude/` · `CLAUDE.md`) 제외, MIT `LICENSE`, 커밋 1개 (작성자 = GitHub noreply). `v0.1.0` Release 워크플로 성공 → 해시 · 실행 확인 → 게시. 이 private 저장소는 개발용으로 유지 |
+
+## 실행 기록 - v0.1.1 (공개 저장소, 2 사이클)
+- 2026-12-11: `tools/publish-public.ps1 -Tag v0.1.1` 로 공개 저장소 push → Release 워크플로 성공 (검사 · 빌드 · 초안)
+- 내려받은 exe SHA-256 일치, 실행 확인 → 게시 (Latest). 이슈 #1 · #5 닫음

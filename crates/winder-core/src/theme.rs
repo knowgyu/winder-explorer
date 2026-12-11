@@ -119,6 +119,26 @@ pub struct Palette {
     pub banner_background: Rgb,
     /// 배너 글자.
     pub banner_text: Rgb,
+    /// 바탕 단계 1 (명령 모음 · 머리 줄 · 상태 표시줄, FR-33: 영역 구분 = 선보다 바탕 단계).
+    pub surface: Rgb,
+    /// 단추 마우스 올림 바탕 (FR-34).
+    pub hover: Rgb,
+    /// 단추 누름 바탕 (FR-34).
+    pub pressed: Rgb,
+    /// 강조색 (키보드 포커스 테두리 · 활성 표시, FR-33).
+    pub accent: Rgb,
+}
+
+/// 디자인 기준 값 (FR-33, DIP). 간격은 [`tokens::SPACE`] 의 배수.
+pub mod tokens {
+    /// 간격 단위.
+    pub const SPACE: i32 = 4;
+    /// 컨트롤 (단추 · 입력 상자) 모서리 반지름.
+    pub const RADIUS_CONTROL: i32 = 4;
+    /// 카드 · 창 안 영역 모서리 반지름.
+    pub const RADIUS_CARD: i32 = 8;
+    /// 키보드 포커스 테두리 두께.
+    pub const FOCUS_STROKE: i32 = 2;
 }
 
 const WHITE: Rgb = Rgb::new(0xFF, 0xFF, 0xFF);
@@ -140,6 +160,10 @@ impl Palette {
             separator: Rgb::new(0xE5, 0xE5, 0xE5),
             banner_background: Rgb::new(0xFF, 0xF4, 0xCE),
             banner_text: NEAR_BLACK,
+            surface: Rgb::new(0xF7, 0xF7, 0xF7),
+            hover: Rgb::new(0xEA, 0xEA, 0xEA),
+            pressed: Rgb::new(0xDD, 0xDD, 0xDD),
+            accent,
         }
     }
 
@@ -154,6 +178,10 @@ impl Palette {
             separator: system.window_text,
             banner_background: system.button_face,
             banner_text: system.button_text,
+            surface: system.window,
+            hover: system.button_face,
+            pressed: system.highlight,
+            accent: system.highlight,
         }
     }
 
@@ -168,11 +196,15 @@ impl Palette {
             separator: Rgb::new(0xFF, 0x8C, 0x00),
             banner_background: Rgb::new(0xE0, 0xFF, 0xFF),
             banner_text: Rgb::new(0x8B, 0x00, 0x00),
+            surface: Rgb::new(0xF0, 0xFF, 0xF0),
+            hover: Rgb::new(0xFF, 0xE4, 0xB5),
+            pressed: Rgb::new(0xDA, 0x70, 0xD6),
+            accent: Rgb::new(0x80, 0x00, 0x80),
         }
     }
 
     /// 모든 색 (교체 확인 · 시험용, 필드 순서).
-    pub fn colors(&self) -> [Rgb; 8] {
+    pub fn colors(&self) -> [Rgb; 12] {
         [
             self.background,
             self.text,
@@ -182,6 +214,10 @@ impl Palette {
             self.separator,
             self.banner_background,
             self.banner_text,
+            self.surface,
+            self.hover,
+            self.pressed,
+            self.accent,
         ]
     }
 }

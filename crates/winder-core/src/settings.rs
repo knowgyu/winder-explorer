@@ -123,9 +123,65 @@ impl LastLayout {
     }
 }
 
+/// 비정상 종료 뒤 남은 창 복원 방식 (U10 FR-42).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RestorePolicy {
+    /// 안내 배너로 묻기 (U6 기본).
+    #[default]
+    Ask,
+    /// 묻지 않고 복원.
+    Always,
+    /// 묻지 않고 버림.
+    Never,
+}
+
+impl RestorePolicy {
+    /// 파일 이름.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Always => "always",
+            Self::Never => "never",
+        }
+    }
+
+    /// 이름 → 값.
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Ask, Self::Always, Self::Never]
+            .into_iter()
+            .find(|p| p.name() == name)
+    }
+}
+
+/// 일반 설정 (U10 FR-42, `[general]`). 1 사이클 파일에는 없음 = 기본값.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeneralSetting {
+    /// 마지막 레이아웃 · 보기 모드 기억 (끄면 새 창 = 1분할 + `default_view`).
+    pub remember_layout: bool,
+    /// 비정상 종료 뒤 복원.
+    pub restore: RestorePolicy,
+    /// 새 창 기본 보기 모드 (레이아웃 기억을 끈 경우).
+    pub default_view: ViewMode,
+    /// 설정 창 마지막 범주 (이름).
+    pub settings_page: String,
+}
+
+impl Default for GeneralSetting {
+    fn default() -> Self {
+        Self {
+            remember_layout: true,
+            restore: RestorePolicy::Ask,
+            default_view: ViewMode::Details,
+            settings_page: String::new(),
+        }
+    }
+}
+
 /// 설정 전체.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Settings {
+    /// 일반 (U10).
+    pub general: GeneralSetting,
     /// 시작 위치.
     pub start: StartSetting,
     /// 키 재정의.
@@ -134,6 +190,8 @@ pub struct Settings {
     pub launch: LaunchSetting,
     /// 마지막 레이아웃.
     pub last: LastLayout,
+    /// 사이드바 (U9, FR-36 ~ 39). 1 사이클 파일에는 없음 (없으면 기본값, 대체로 기록하지 않음).
+    pub sidebar: crate::sidebar::SidebarSetting,
 }
 
 /// 읽기 결과 (AC-27-3).
@@ -244,6 +302,7 @@ pub fn action_label(action: KeyAction) -> String {
         KeyAction::CyclePane { reverse: false } => plain(StrKey::ActionCyclePane),
         KeyAction::CyclePane { reverse: true } => plain(StrKey::ActionCyclePaneReverse),
         KeyAction::OpenSettings => plain(StrKey::Settings),
+        KeyAction::ToggleSidebar => plain(StrKey::ActionToggleSidebar),
     }
 }
 
@@ -309,6 +368,7 @@ pub fn action_name(action: KeyAction) -> String {
         KeyAction::CyclePane { reverse: false } => "cycle_pane".to_owned(),
         KeyAction::CyclePane { reverse: true } => "cycle_pane_reverse".to_owned(),
         KeyAction::OpenSettings => "open_settings".to_owned(),
+        KeyAction::ToggleSidebar => "toggle_sidebar".to_owned(),
     }
 }
 
@@ -639,6 +699,37 @@ impl Settings {
                         .collect(),
                 ),
             );
+        w.table("general")
+            .value(
+                "remember_layout",
+                &Value::Bool(self.general.remember_layout),
+            )
+            .value(
+                "restore",
+                &Value::Str(self.general.restore.name().to_owned()),
+            )
+            .value(
+                "default_view",
+                &Value::Str(view_name(self.general.default_view)),
+            )
+            .value(
+                "settings_page",
+                &Value::Str(self.general.settings_page.clone()),
+            );
+        w.table("sidebar")
+            .value("width", &Value::Int(i64::from(self.sidebar.width_dip)))
+            .value("hidden", &Value::Bool(self.sidebar.hidden))
+            .value("follow", &Value::Bool(self.sidebar.follow))
+            .value(
+                "pins",
+                &Value::Array(
+                    self.sidebar
+                        .pins
+                        .iter()
+                        .map(|p| Value::Str(p.clone()))
+                        .collect(),
+                ),
+            );
         for o in &self.keys {
             w.array_item("keys")
                 .value("action", &Value::Str(o.action.clone()))
@@ -719,6 +810,44 @@ impl Settings {
         }) {
             s.last.views = views;
         }
+        if let Some(on) = r.optional("general", "remember_layout", Value::as_bool) {
+            s.general.remember_layout = on;
+        }
+        if let Some(policy) = r.optional("general", "restore", |v| {
+            v.as_str().and_then(RestorePolicy::from_name)
+        }) {
+            s.general.restore = policy;
+        }
+        if let Some(view) = r.optional("general", "default_view", |v| {
+            v.as_str().and_then(view_from_name)
+        }) {
+            s.general.default_view = view;
+        }
+        if let Some(page) = r.optional("general", "settings_page", |v| {
+            v.as_str().map(str::to_owned)
+        }) {
+            s.general.settings_page = page;
+        }
+        if let Some(width) = r.optional("sidebar", "width", |v| {
+            v.as_int().and_then(|w| i32::try_from(w).ok())
+        }) {
+            s.sidebar.width_dip = width;
+        }
+        if let Some(hidden) = r.optional("sidebar", "hidden", Value::as_bool) {
+            s.sidebar.hidden = hidden;
+        }
+        if let Some(follow) = r.optional("sidebar", "follow", Value::as_bool) {
+            s.sidebar.follow = follow;
+        }
+        if let Some(pins) = r.optional("sidebar", "pins", |v| {
+            v.as_array()?
+                .iter()
+                .map(|i| i.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+        }) {
+            s.sidebar.pins = pins;
+        }
+        s.sidebar.sanitize();
         for (i, table) in doc.array("keys").iter().enumerate() {
             match read_override(table) {
                 Some(o) => s.keys.push(o),
@@ -772,6 +901,21 @@ impl Reader<'_> {
             .table(table)
             .and_then(|t| t.get(key))
             .and_then(read);
+        if read.is_none() {
+            self.replaced.push(format!("{table}.{key}"));
+        }
+        read
+    }
+
+    /// 2 사이클에 더한 항목: 없으면 조용히 기본값, 있는데 잘못됐으면 대체 기록.
+    fn optional<T>(
+        &mut self,
+        table: &str,
+        key: &str,
+        read: impl Fn(&Value) -> Option<T>,
+    ) -> Option<T> {
+        let value = self.doc.table(table).and_then(|t| t.get(key))?;
+        let read = read(value);
         if read.is_none() {
             self.replaced.push(format!("{table}.{key}"));
         }

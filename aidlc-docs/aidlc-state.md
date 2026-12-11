@@ -4,7 +4,7 @@
 - **Project Type**: Brownfield
 - **Cycle**: 2 (사용자 피드백 반영, GitHub knowgyu/winder-explorer 이슈 #1 ~ #6). 1 사이클 (v0.1.0) 상태 = `aidlc-docs/aidlc-state-cycle1.md`
 - **Start Date**: 2026-12-11T03:37:42Z
-- **Current Stage**: OPERATIONS - Deployment Pipeline (v0.1.1)
+- **Current Stage**: OPERATIONS - Deployment (v0.2.0 공개 Release)
 
 ## Workspace State
 - **Existing Code**: Yes
@@ -32,14 +32,14 @@
 
 ### CONSTRUCTION PHASE
 - [x] U7 fixes-v011 - COMPLETED (Functional Design minimal + Code Generation, 일괄 위임. 원인 = 빠른 액세스 대리 PIDL, 자식 창 다시 그리기 누락)
-- [ ] U8 visual
-- [ ] U9 sidebar
-- [ ] U10 settings-v2
-- [ ] Build and Test
+- [x] U8 visual - COMPLETED (Functional Design 간이 + Code Generation, 일괄 위임)
+- [x] U9 sidebar - COMPLETED (Functional Design 간이 + Code Generation, 일괄 위임)
+- [x] U10 settings-v2 - COMPLETED (Functional Design 간이 + Code Generation, 일괄 위임)
+- [x] Build and Test - COMPLETED (2 사이클, v0.2.0)
 - NFR Requirements · NFR Design · Infrastructure Design = SKIP (실행 계획 2절)
 
 ### OPERATIONS PHASE
-- [ ] Deployment Pipeline (v0.1.1, v0.2.0 공개 Release)
+- [ ] Deployment Pipeline (v0.1.1 게시 완료 2026-12-11, v0.2.0 대기)
 - Operations 나머지 = SKIP
 
 ## Extension Configuration

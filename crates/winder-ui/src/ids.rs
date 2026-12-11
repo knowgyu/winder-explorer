@@ -100,6 +100,8 @@ pub const IDC_NAV_FORWARD: u16 = 211;
 pub const IDC_NAV_UP: u16 = 212;
 /// 이동 버튼: 새로 고침 ↔ 중지 (`Refresh` · `StopLoading`).
 pub const IDC_NAV_REFRESH: u16 = 213;
+/// 이동 버튼: 사이드바 고정 · 해제 (U9 FR-39).
+pub const IDC_NAV_PIN: u16 = 214;
 
 /// 주소창 편집 Edit (주소창 창 안).
 pub const IDC_ADDRESS_EDIT: u16 = 230;

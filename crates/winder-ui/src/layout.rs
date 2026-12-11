@@ -29,7 +29,9 @@ pub const MAX_BANNER_ROWS: usize = 4;
 /// 상태 표시줄 높이 (DIP).
 pub const STATUS_HEIGHT_DIP: i32 = 24;
 /// 폴더 트리 너비 (DIP, pane 영역의 절반을 넘지 않음).
-pub const TREE_WIDTH_DIP: i32 = 260;
+pub const TREE_WIDTH_DIP: i32 = winder_core::sidebar::WIDTH_DEFAULT_DIP;
+/// 사이드바 경계 끌기 판정 여유 (경계 양쪽, DIP, U9).
+pub const TREE_GRIP_DIP: i32 = 3;
 /// pane 대기 표시 띠 높이 (DIP).
 pub const PANE_STRIP_HEIGHT_DIP: i32 = 28;
 /// pane 머리 줄 높이 (DIP, U2: 이동 버튼 · 주소창 · 검색창).
@@ -54,6 +56,8 @@ pub struct LayoutInput {
     pub pane_strips: Vec<bool>,
     /// 분할 레이아웃 (U5, 종류 · 경계 비율).
     pub split: LayoutModel,
+    /// 사이드바 (폴더 트리) 너비 (DIP, U9 FR-37). 0 = 숨김.
+    pub tree_width_dip: i32,
 }
 
 /// pane 1개의 사각형.
@@ -78,8 +82,10 @@ pub struct MainLayout {
     pub banner_rows: Vec<Rect>,
     /// 툴바.
     pub toolbar: Rect,
-    /// 폴더 트리.
+    /// 폴더 트리 (숨김 = 폭 0).
     pub tree: Rect,
+    /// 사이드바 경계 끌기 판정 사각형 (U9, 숨김 = None).
+    pub tree_divider: Option<Rect>,
     /// 보이는 pane 들 (번호 순서, `PaneId(i)` = `panes[i]`).
     pub panes: Vec<PaneRects>,
     /// 상태 표시줄.
@@ -141,7 +147,7 @@ pub fn main_layout(input: &LayoutInput) -> MainLayout {
         client.bottom,
     );
     let middle = Rect::new(client.left, y, client.right, status.top);
-    let tree_width = scale(TREE_WIDTH_DIP, dpi).min(middle.width() / 2);
+    let tree_width = scale(input.tree_width_dip.max(0), dpi).min(middle.width() / 2);
     let tree = Rect::new(
         middle.left,
         middle.top,
@@ -149,12 +155,22 @@ pub fn main_layout(input: &LayoutInput) -> MainLayout {
         middle.bottom,
     );
     let pane_area = Rect::new(tree.right, middle.top, middle.right, middle.bottom);
+    let grip = scale(TREE_GRIP_DIP, dpi).max(2);
+    let tree_divider = (tree_width > 0).then(|| {
+        Rect::new(
+            tree.right - grip,
+            middle.top,
+            tree.right + grip,
+            middle.bottom,
+        )
+    });
 
     let mut out = MainLayout {
         banner,
         banner_rows,
         toolbar,
         tree,
+        tree_divider,
         panes: Vec::new(),
         status,
         pane_area,
@@ -260,7 +276,7 @@ pub const COMMAND_BUTTON_HEIGHT_DIP: i32 = 28;
 /// 파일 조작 단추 (아이콘만) 너비: (보통, 좁은 폭) (DIP).
 pub const FILE_BUTTON_WIDTH_DIP: (i32, i32) = (36, 26);
 /// 메뉴 단추 너비: (보통, 좁은 폭) (DIP).
-pub const MENU_BUTTON_WIDTH_DIP: (i32, i32) = (72, 48);
+pub const MENU_BUTTON_WIDTH_DIP: (i32, i32) = (96, 44);
 /// 파일 조작 단추 사이 간격 (DIP, 한 묶음으로 보이게 좁게).
 pub const FILE_BUTTON_GAP_DIP: i32 = 2;
 /// 명령 모음 바깥 여백 · 묶음 사이 · 메뉴 단추 사이 간격 (DIP).

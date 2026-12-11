@@ -1479,8 +1479,19 @@ pub fn reduce(state: &mut WindowState, command: Command) -> Vec<Effect> {
             fx.push(Effect::UseKeymap);
         }
         Command::RestoreOffered(files) => {
+            // U10 FR-42: 복원 방식 (묻기 · 항상 · 안 함).
             if !files.is_empty() {
-                state.push_notice(NoticeKind::RestoreOffer { files });
+                match state.settings.general.restore {
+                    crate::settings::RestorePolicy::Ask => {
+                        state.push_notice(NoticeKind::RestoreOffer { files });
+                    }
+                    crate::settings::RestorePolicy::Always => {
+                        fx.push(Effect::RestoreSessions(files))
+                    }
+                    crate::settings::RestorePolicy::Never => {
+                        fx.push(Effect::DiscardSessions(files))
+                    }
+                }
             }
         }
         Command::NoticeAction(id) => notice_action(state, id, &mut fx),

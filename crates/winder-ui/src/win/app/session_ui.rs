@@ -76,6 +76,15 @@ struct Keeper {
     save_allowed: bool,
 }
 
+/// 설정 파일 폴더 (설정 창 [설정 폴더 열기], U10).
+pub(crate) fn settings_dir() -> Option<std::path::PathBuf> {
+    KEEPER.with(|k| {
+        k.borrow()
+            .as_ref()
+            .and_then(|k| k.paths.as_ref().map(|p| p.settings_dir.clone()))
+    })
+}
+
 thread_local! {
     static KEEPER: RefCell<Option<Keeper>> = const { RefCell::new(None) };
 }
@@ -218,6 +227,7 @@ pub(crate) fn on_settings_message(wparam: WPARAM) {
 
 /// 명령 처리 뒤 (dispatch 끝): 세션 내용이 바뀌었으면 첫 변경 시각을 남기고 남은 시간 1회 타이머 (BR-G-31).
 pub(crate) fn after_dispatch(inner: &Inner) {
+    super::sidebar_ui::sync(inner);
     check(inner, false);
 }
 

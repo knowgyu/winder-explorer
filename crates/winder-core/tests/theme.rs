@@ -69,6 +69,10 @@ fn high_contrast_uses_system_colors_only() {
             system.window_text,
             system.button_face,
             system.button_text,
+            system.window,
+            system.button_face,
+            system.highlight,
+            system.highlight,
         ]
     );
     assert_eq!(
@@ -78,8 +82,8 @@ fn high_contrast_uses_system_colors_only() {
     assert_eq!(palette(&high, None), Palette::light(DEFAULT_ACCENT));
 }
 
-/// BR-F-63 · AC-25-2 · 구현 세부 14: 앱이 그리는 색 8가지 (배경 · 글자 · 보조 글자 · 선택 · 선택 글자 ·
-/// 구분선 · 배너 배경 · 배너 글자) 가 팔레트 한 곳에서 나오고, 검증용 팔레트 (TV-05) 로 바꾸면 모두 달라진다.
+/// BR-F-63 · AC-25-2 · 구현 세부 14: 앱이 그리는 색 12가지 (배경 · 글자 · 보조 글자 · 선택 · 선택 글자 ·
+/// 구분선 · 배너 배경 · 배너 글자 · 바탕 단계 · 올림 · 누름 · 강조, U8 FR-33) 가 팔레트 한 곳에서 나오고, 검증용 팔레트 (TV-05) 로 바꾸면 모두 달라진다.
 #[test]
 fn the_palette_is_the_single_source_and_can_be_swapped() {
     let light = Palette::light(DEFAULT_ACCENT);
@@ -94,6 +98,10 @@ fn the_palette_is_the_single_source_and_can_be_swapped() {
             light.separator,
             light.banner_background,
             light.banner_text,
+            light.surface,
+            light.hover,
+            light.pressed,
+            light.accent,
         ]
     );
     let swapped = Palette::verification().colors();

@@ -316,9 +316,12 @@ fn apply_settings(config: &mut MainWindowConfig, args: &AppArgs) {
                 }
             }
         }
-        if args.layout.is_none() {
+        // U10 FR-42: 레이아웃 기억을 끄면 1분할 + 기본 보기.
+        if args.layout.is_none() && settings.general.remember_layout {
             config.layout = settings.last.layout;
             config.views = settings.last.views.clone();
+        } else if args.layout.is_none() {
+            config.views = vec![settings.general.default_view];
         }
     }
     config.settings = settings;

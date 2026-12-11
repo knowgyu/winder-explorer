@@ -240,5 +240,42 @@ pub(super) const fn ko(key: StrKey) -> &'static str {
         }
         StrKey::StartFolderMissing => "시작 폴더를 찾지 못해 내 PC 로 열었습니다: {0}",
         StrKey::SettingsSaveFailed => "설정을 저장하지 못했습니다: {0}",
+        StrKey::ActionToggleSidebar => "탐색 창 숨기기 · 보이기",
+        StrKey::SidebarPin => "사이드바에 고정",
+        StrKey::SidebarUnpin => "사이드바 고정 해제",
+        StrKey::SettingsPageGeneral => "일반",
+        StrKey::SettingsPageView => "보기",
+        StrKey::SettingsPageSidebar => "탐색 창",
+        StrKey::SettingsPageKeys => "단축키",
+        StrKey::SettingsPageLaunch => "실행 단축키",
+        StrKey::SettingsPageAbout => "정보",
+        StrKey::SettingsSearch => "설정 검색",
+        StrKey::SettingsResetPage => "이 범주 기본값으로",
+        StrKey::SettingsRestoreLabel => "비정상 종료 뒤 남은 창",
+        StrKey::RestorePolicyAsk => "묻기",
+        StrKey::RestorePolicyAlways => "항상 복원",
+        StrKey::RestorePolicyNever => "복원 안 함",
+        StrKey::SettingsRememberLayout => "마지막 레이아웃 · 보기 모드 기억",
+        StrKey::SettingsDefaultView => "새 창 기본 보기 (레이아웃 기억을 끈 경우)",
+        StrKey::SidebarFollowLabel => "현재 폴더를 탐색 창에서 따라가기",
+        StrKey::SidebarHiddenLabel => "탐색 창 숨기기 (Ctrl+B)",
+        StrKey::SidebarWidthLabel => "너비 (DIP, 160 ~ 480)",
+        StrKey::SidebarWidthInvalid => "너비는 160 ~ 480 사이 숫자로 입력하세요",
+        StrKey::SidebarPinsLabel => "고정 폴더 (폴더 머리 줄의 핀 단추로 추가)",
+        StrKey::PinMoveUp => "위로",
+        StrKey::PinMoveDown => "아래로",
+        StrKey::PinRemove => "제거",
+        StrKey::KeysCaptureHint => {
+            "목록에서 명령을 고르고 키 상자를 누른 뒤 원하는 키를 누르세요. Esc = 취소, Backspace = 지움. Windows 키 조합은 잡지 않습니다"
+        }
+        StrKey::KeysPickRow => "먼저 목록에서 명령을 고르세요",
+        StrKey::KeysWinRejected => "Windows 키 조합은 Windows 가 먼저 씁니다. 다른 조합을 누르세요",
+        StrKey::LaunchCaptureHint => {
+            "조합 상자를 누른 뒤 원하는 키 조합을 누르세요 (Ctrl · Alt 중 하나 이상 포함)"
+        }
+        StrKey::AboutVersion => "Winder {0}",
+        StrKey::AboutLicense => "MIT 라이선스 · github.com/knowgyu/winder-explorer",
+        StrKey::AboutOpenSettings => "설정 폴더 열기",
+        StrKey::AboutOpenLogs => "로그 폴더 열기",
     }
 }

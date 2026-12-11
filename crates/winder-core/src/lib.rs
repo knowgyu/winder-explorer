@@ -26,6 +26,7 @@ pub mod recycle;
 pub mod search;
 pub mod session;
 pub mod settings;
+pub mod sidebar;
 pub mod sort;
 pub mod startup;
 pub mod state;

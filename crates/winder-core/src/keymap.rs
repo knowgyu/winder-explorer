@@ -224,6 +224,8 @@ pub enum KeyAction {
     },
     /// 설정 창 (Ctrl+, , U6 BR-G-50).
     OpenSettings,
+    /// 사이드바 (폴더 트리) 숨기기 · 보이기 (Ctrl+B, U9 FR-37).
+    ToggleSidebar,
 }
 
 /// Winder 화면 파일 조작 키의 동작 (BR-O-39). 기본 보기에서는 쓰지 않는다 (기본 보기 가속키, BR-O-01).
@@ -456,6 +458,12 @@ pub fn default_keymap() -> Keymap {
         KeyChord::ctrl(KeyCode::Other(0xBC)),
         global(),
         KeyAction::OpenSettings,
+    ));
+    // U9 (FR-37): 사이드바 숨기기 · 보이기 Ctrl+B (탐색기 키와 겹치지 않음).
+    bindings.push(bind(
+        KeyChord::ctrl(Letter('B')),
+        global(),
+        KeyAction::ToggleSidebar,
     ));
     // U3 (BR-O-39): 기본 보기 밖 Ctrl+Z · Y.
     let undo_contexts = || {
