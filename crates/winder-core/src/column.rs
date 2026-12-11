@@ -18,6 +18,8 @@ use crate::watch::renamed_location;
 
 /// 새 열 기본 너비 (DIP, BR-C-24).
 pub const DEFAULT_COLUMN_WIDTH: u32 = 220;
+/// 폴더 열 상한 (미리보기 열 제외, FR-45). 넘으면 맨 왼쪽 열을 버리고 뿌리를 내린다.
+pub const MAX_FOLDER_COLUMNS: usize = 4;
 /// 미리보기 열 기본 너비 (DIP, BR-C-24).
 pub const DEFAULT_PREVIEW_WIDTH: u32 = 320;
 /// 열 너비 범위 (DIP, BR-C-24, 속성 P-09).

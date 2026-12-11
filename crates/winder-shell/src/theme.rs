@@ -13,7 +13,8 @@ use std::ffi::c_void;
 use std::mem::size_of;
 
 use winder_core::theme::{
-    DEFAULT_ACCENT, Rgb, SystemColors, ThemeInfo, accent_on_title_bar as title_bar_setting,
+    DEFAULT_ACCENT, Rgb, SystemColors, ThemeInfo, ThemeMode,
+    accent_on_title_bar as title_bar_setting,
 };
 use windows::Win32::Graphics::Dwm::DwmGetColorizationColor;
 use windows::Win32::Graphics::Gdi::{
@@ -34,9 +35,31 @@ pub const DWM_SUBKEY: &str = r"Software\Microsoft\Windows\DWM";
 /// 제목 표시줄 강조색 설정 값 이름.
 pub const COLOR_PREVALENCE_VALUE: &str = "ColorPrevalence";
 
-/// 지금 테마 (BR-F-60 ~ 62).
+/// 개인 설정 키 (HKCU 기준, 읽기 전용, U13 FR-53).
+pub const PERSONALIZE_SUBKEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+
+/// 앱 모드 값 이름 (0 = 다크, 1 · 없음 = 라이트).
+pub const APPS_LIGHT_VALUE: &str = "AppsUseLightTheme";
+
+/// Windows 앱 모드가 다크인지 (U13 FR-53).
+pub fn system_dark() -> bool {
+    read_dword(PERSONALIZE_SUBKEY, APPS_LIGHT_VALUE) == Some(0)
+}
+
+/// 지금 테마 (BR-F-60 ~ 62). `dark` = 테마 선택 (`mode`) + 앱 모드, 고대비면 끈다.
+pub fn current_theme_for(mode: ThemeMode) -> ThemeInfo {
+    let high_contrast = is_high_contrast();
+    ThemeInfo {
+        dark: !high_contrast && mode.is_dark(system_dark()),
+        ..current_theme()
+    }
+}
+
+/// 지금 테마 (BR-F-60 ~ 62, 라이트).
 pub fn current_theme() -> ThemeInfo {
     ThemeInfo {
+        dark: false,
         accent: accent_color().unwrap_or(DEFAULT_ACCENT),
         high_contrast: is_high_contrast(),
         accent_on_title_bar: accent_on_title_bar(),

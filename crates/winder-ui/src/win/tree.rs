@@ -43,28 +43,23 @@ use windows::Win32::System::Ole::IOleWindow;
 use windows::Win32::System::SystemServices::SFGAO_STREAM;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::Shell::{
-    FOLDERID_ComputerFolder, IContextMenu, ILIsEqual, INameSpaceTreeControl,
-    INameSpaceTreeControlEvents, INameSpaceTreeControlEvents_Impl, IShellItem, IShellItemArray,
-    IShellItemFilter, IShellItemFilter_Impl, NSTCGNI_CHILD, NSTCGNI_NEXT, NSTCIS_EXPANDED,
-    NSTCIS_SELECTED, NSTCRS_EXPANDED, NSTCRS_VISIBLE, NSTCS_AUTOHSCROLL, NSTCS_FADEINOUTEXPANDOS,
-    NSTCS_HASEXPANDOS, NSTCS_SHOWSELECTIONALWAYS, NSTCS_SINGLECLICKEXPAND, NSTCS_TABSTOP,
-    NamespaceTreeControl, SHCONTF_FOLDERS, SHCONTF_INCLUDEHIDDEN, SHCONTF_INCLUDESUPERHIDDEN,
-    SHGetIDListFromObject, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY,
+    FOLDERID_ComputerFolder, FOLDERID_NetworkFolder, IContextMenu, ILIsEqual,
+    INameSpaceTreeControl, INameSpaceTreeControlEvents, INameSpaceTreeControlEvents_Impl,
+    IShellItem, IShellItemArray, IShellItemFilter, IShellItemFilter_Impl, NSTCGNI_CHILD,
+    NSTCGNI_NEXT, NSTCIS_EXPANDED, NSTCIS_SELECTED, NSTCRS_EXPANDED, NSTCRS_VISIBLE,
+    NSTCS_AUTOHSCROLL, NSTCS_FADEINOUTEXPANDOS, NSTCS_HASEXPANDOS, NSTCS_SHOWSELECTIONALWAYS,
+    NSTCS_SINGLECLICKEXPAND, NSTCS_TABSTOP, NamespaceTreeControl, SHCONTF_FOLDERS,
+    SHCONTF_INCLUDEHIDDEN, SHCONTF_INCLUDESUPERHIDDEN, SHGetIDListFromObject, SIGDN_FILESYSPATH,
+    SIGDN_NORMALDISPLAY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, IDC_WAIT, IsChild, LoadCursorW, SetCursor,
 };
 use windows::core::{BOOL, ComObject, Error, GUID, Interface, PWSTR, Ref, implement, w};
 
-use super::explorer::location_pidl;
 use super::{Sender, UiEvent, place, rect_to_win};
 use crate::geometry::Rect;
 use crate::nav::{PathRelation, SelectionGate, path_relation};
-
-/// 즐겨찾기 (빠른 액세스: 고정 · 자주 쓰는 폴더) 셸 폴더의 파싱 이름 (`shell:` 형식, `::{CLSID}` 만으로는
-/// 바탕 화면이 받지 않음). Frequent Places Folder (Windows 11 "홈" 노드 `{679f85cb-...}` 가 아님, AC-02-1).
-/// 작업 스레드에서만 해석한다 (BR-F-82).
-pub(crate) const QUICK_ACCESS: &str = "shell:::{3936E9E4-D92C-4EEE-A85A-BC16D5EA0819}";
 
 /// 트리 이벤트 수신 (`Send + Sync`: 판정기 · 우편함 · 원자값만 가진다).
 #[implement(INameSpaceTreeControlEvents)]
@@ -329,8 +324,6 @@ pub(crate) struct NavTree {
     filter: ComObject<TreeFilter>,
     /// 내 PC 셸 항목 · PIDL (루트, 따라가기 시작점).
     this_pc: (IShellItem, ItemId),
-    /// 즐겨찾기 루트 위치 (첫 프레임 뒤 해석, 루트 다시 구성 때 재사용).
-    quick_access: RefCell<Option<Location>>,
     /// 루트를 구성한 표시 옵션.
     display: Cell<DisplayOptions>,
     /// 진행 중인 따라가기.
@@ -339,10 +332,8 @@ pub(crate) struct NavTree {
     auto_expanded: RefCell<Vec<IShellItem>>,
     /// 따라가기 켜짐 (U9 FR-36 설정).
     follow_enabled: Cell<bool>,
-    /// 고정 폴더 루트 (U9 FR-39, 맨 앞): 설정의 경로 목록 · 해석된 위치.
-    pins: RefCell<(Vec<String>, Vec<Location>)>,
-    /// 트리에 넣은 고정 루트 수 (즐겨찾기는 그 뒤에 넣음).
-    pin_roots: Cell<usize>,
+    /// 따라갈 때 펼치기 (U14 FR-55, 기본 끔).
+    expand_follow: Cell<bool>,
 }
 
 impl NavTree {
@@ -386,6 +377,7 @@ impl NavTree {
             });
             let hwnd = append_root(&tree, &this_pc.0, &filter, true)
                 .and_then(|()| {
+                    append_network(&tree, &filter);
                     // SAFETY: 살아 있는 트리 컨트롤의 창 (IOleWindow) 을 묻는다.
                     unsafe { tree.cast::<IOleWindow>().and_then(|w| w.GetWindow()) }
                         .or_shell("폴더 트리 창 찾기")
@@ -398,13 +390,11 @@ impl NavTree {
                 events,
                 filter,
                 this_pc,
-                quick_access: RefCell::new(None),
                 display: Cell::new(display),
                 follow: RefCell::new(None),
                 auto_expanded: RefCell::new(Vec::new()),
                 follow_enabled: Cell::new(true),
-                pins: RefCell::new((Vec::new(), Vec::new())),
-                pin_roots: Cell::new(0),
+                expand_follow: Cell::new(false),
             })
         })
     }
@@ -416,48 +406,17 @@ impl NavTree {
         super::set_visible(self.hwnd, !rect.is_empty());
     }
 
+    /// 따라갈 때 펼치기 (U14 FR-55). 끄면 이미 보이는 노드까지만 선택하고, 펼쳐야 하면 선택 해제로 둔다.
+    pub(crate) fn set_expand(&self, expand: bool) {
+        self.expand_follow.set(expand);
+    }
+
     /// 따라가기 켜기 · 끄기 (U9 FR-36). 끄면 진행 중 따라가기를 버리고 트리는 그대로 둔다.
     pub(crate) fn set_follow_enabled(&self, enabled: bool) {
         self.follow_enabled.set(enabled);
         if !enabled {
             self.cancel_follow();
         }
-    }
-
-    /// 고정 폴더 루트 바꾸기 (U9 FR-39). 반환 = 바뀌었는지 (호출 측이 현재 위치를 다시 따라감).
-    pub(crate) fn set_pins(&self, pins: &[String], roots: Vec<Location>) -> bool {
-        if self.pins.borrow().0.as_slice() == pins {
-            return false;
-        }
-        *self.pins.borrow_mut() = (pins.to_vec(), roots);
-        self.rebuild_roots();
-        true
-    }
-
-    /// 즐겨찾기 루트를 맨 앞에 넣는다 (펼치지 않음: 고정 항목에 응답 없는 네트워크 폴더가 있어도 시작에 영향
-    /// 없게). 루트 다시 구성 때 쓰려고 위치를 기억한다.
-    pub(crate) fn insert_first_root(&self, location: &Location) -> AppResult<()> {
-        *self.quick_access.borrow_mut() = Some(location.clone());
-        let item = location_pidl(location)?.shell_item()?;
-        let flags = self.filter.flags.load(Ordering::SeqCst);
-        let filter: IShellItemFilter = self.filter.to_interface();
-        // SAFETY: 살아 있는 트리, 셸 항목, 문서화된 플래그, 항목 거르개.
-        unsafe {
-            self.tree.InsertRoot(
-                self.pin_roots.get() as i32,
-                &item,
-                flags,
-                NSTCRS_VISIBLE.0 as u32,
-                &filter,
-            )
-        }
-        .or_shell("폴더 트리 루트 (즐겨찾기) 넣기")?;
-        log_debug!(
-            "폴더 트리 루트: '{}' + '{}'",
-            item_name(&item),
-            item_name(&self.this_pc.0)
-        );
-        Ok(())
     }
 
     /// 표시 옵션이 바뀌었으면 루트를 다시 구성한다 (BR-N-41 · 26). 반환 = 다시 구성했는지 (호출 측이 현재
@@ -474,51 +433,18 @@ impl NavTree {
         true
     }
 
-    /// 루트 다시 구성: [고정 폴더 ...] [즐겨찾기] [내 PC (펼침)] (U9 FR-38 · 39).
+    /// 루트 다시 구성: [내 PC (펼침)] [네트워크] (U14 FR-55, 고정 · 알려진 폴더는 위 고정 영역).
     fn rebuild_roots(&self) {
         self.follow.borrow_mut().take();
         self.auto_expanded.borrow_mut().clear();
-        self.pin_roots.set(0);
         // SAFETY: 살아 있는 트리의 루트를 모두 뺀다.
         if let Err(error) = unsafe { self.tree.RemoveAllRoots() } {
             log_debug!("폴더 트리 루트 빼기 실패: {error}");
         }
-        let quick = self.quick_access.borrow().clone();
         if let Err(error) = append_root(&self.tree, &self.this_pc.0, &self.filter, true) {
             log_debug!("폴더 트리 루트 (내 PC) 다시 넣기 실패: {error}");
         }
-        if let Some(quick) = quick
-            && let Err(error) = self.insert_first_root(&quick)
-        {
-            log_debug!("폴더 트리 루트 (즐겨찾기) 다시 넣기 실패: {error}");
-        }
-        let roots = self.pins.borrow().1.clone();
-        for location in &roots {
-            self.insert_pin(location);
-        }
-    }
-
-    /// 고정 폴더 1개를 고정 루트 끝에 넣는다 (위치는 작업 스레드가 해석, U9 K-U9-02 경로 해석은 UI 밖).
-    fn insert_pin(&self, location: &Location) {
-        let item = match location_pidl(location).and_then(|p| p.shell_item()) {
-            Ok(item) => item,
-            Err(error) => {
-                log_debug!("고정 폴더 항목을 만들지 못함: {error}");
-                return;
-            }
-        };
-        let flags = self.filter.flags.load(Ordering::SeqCst);
-        let filter: IShellItemFilter = self.filter.to_interface();
-        let index = self.pin_roots.get() as i32;
-        // SAFETY: 살아 있는 트리, 셸 항목, 문서화된 플래그, 항목 거르개.
-        let inserted = unsafe {
-            self.tree
-                .InsertRoot(index, &item, flags, NSTCRS_VISIBLE.0 as u32, &filter)
-        };
-        match inserted {
-            Ok(()) => self.pin_roots.set(self.pin_roots.get() + 1),
-            Err(error) => log_debug!("고정 폴더 루트 넣기 실패: {error}"),
-        }
+        append_network(&self.tree, &self.filter);
     }
     /// 새 따라가기 대상의 조상이 아닌, 따라가기가 펼친 노드를 깊은 것부터 접는다 (U9 FR-36).
     fn collapse_unrelated(&self, target: Option<&FollowTarget>) {
@@ -589,6 +515,11 @@ impl NavTree {
                 self.clear_selection();
             }
         }
+    }
+
+    /// 트리 창 (U13 다크 테마 적용).
+    pub(crate) fn window(&self) -> HWND {
+        self.hwnd
     }
 
     /// 트리 노드가 늘었을 수 있음 (펼침 끝 · 항목 추가 이벤트 [`UiEvent::TreeExpanded`], 또는 기다리는 동안
@@ -717,6 +648,12 @@ impl NavTree {
                     }
                     return;
                 }
+                Step::Missing if !self.expand_follow.get() => {
+                    // U14 (FR-55): 펼치지 않는 따라가기 = 보이는 노드에 없으면 선택 해제로 둔다.
+                    self.cancel_follow();
+                    self.clear_selection();
+                    return;
+                }
                 Step::Missing => {
                     // 아직 트리에 없음: 지금 노드를 펼쳐 놓고 기다린다 (그 사이 선택 해제).
                     self.clear_selection();
@@ -842,6 +779,19 @@ fn append_root(
     let filter: IShellItemFilter = filter.to_interface();
     // SAFETY: 살아 있는 트리, 셸 항목, 문서화된 열거 · 루트 플래그, 항목 거르개.
     unsafe { tree.AppendRoot(item, flags, style, &filter) }.or_shell("폴더 트리 루트 (내 PC) 넣기")
+}
+
+/// 네트워크 루트를 끝에 넣는다 (펼치지 않음: 열거는 사용자가 펼칠 때 트리가 한다). 실패 = 루트 없음.
+fn append_network(tree: &INameSpaceTreeControl, filter: &ComObject<TreeFilter>) {
+    let item = Pidl::known_folder(&FOLDERID_NetworkFolder).and_then(|p| p.shell_item());
+    match item {
+        Ok(item) => {
+            if let Err(error) = append_root(tree, &item, filter, false) {
+                log_debug!("폴더 트리 루트 (네트워크) 넣기 실패: {error}");
+            }
+        }
+        Err(error) => log_debug!("네트워크 폴더를 찾지 못함: {error}"),
+    }
 }
 
 /// 내 PC 셸 항목과 PIDL.

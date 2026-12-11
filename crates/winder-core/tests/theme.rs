@@ -120,3 +120,31 @@ fn color_conversions() {
     assert!(Rgb::new(0, 0, 0).luminance().abs() < f32::EPSILON);
     assert!((Rgb::new(0xFF, 0xFF, 0xFF).luminance() - 1.0).abs() < 1e-6);
 }
+
+/// U13 (FR-53): 테마 선택 · 다크 팔레트 · 고대비 우선.
+#[test]
+fn theme_mode_picks_dark_and_high_contrast_wins() {
+    use winder_core::theme::{DEFAULT_ACCENT, Palette, SystemColors, ThemeMode};
+    for mode in ThemeMode::ALL {
+        assert_eq!(ThemeMode::from_name(mode.name()), Some(mode));
+    }
+    assert!(ThemeMode::System.is_dark(true) && !ThemeMode::System.is_dark(false));
+    assert!(ThemeMode::Dark.is_dark(false) && !ThemeMode::Light.is_dark(true));
+    let dark = ThemeInfo {
+        dark: true,
+        ..ThemeInfo::default()
+    };
+    let p = palette(&dark, None);
+    assert_eq!(p, Palette::dark(DEFAULT_ACCENT));
+    assert!(p.background.luminance() < 0.1 && p.text.luminance() > 0.8);
+    let system = SystemColors {
+        window: Rgb::new(0, 0, 0),
+        ..SystemColors::default()
+    };
+    let high = ThemeInfo {
+        dark: true,
+        high_contrast: true,
+        ..ThemeInfo::default()
+    };
+    assert_eq!(palette(&high, Some(&system)).background, system.window);
+}

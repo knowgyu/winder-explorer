@@ -84,10 +84,16 @@ pub(crate) fn show_pane(inner: &Inner, pane: PaneId) {
     }
     {
         let mut ui = inner.split_ui.borrow_mut();
+        // U15: 해제 전에 다시 보이면 (탭 전환 = 같은 pane 번호를 다른 탭 상태로 재사용) 셸 보기는 남아 있으므로
+        // 보존 위치로 다시 이동해야 한다.
+        let swapped = ui.jobs.contains(&Job::Release(pane));
         ui.jobs.retain(|j| {
             *j != Job::Release(pane) && *j != Job::Create(pane) && *j != Job::Navigate(pane)
         });
         ui.jobs.push_back(Job::Create(pane));
+        if swapped {
+            ui.jobs.push_back(Job::Navigate(pane));
+        }
     }
     post(inner);
 }

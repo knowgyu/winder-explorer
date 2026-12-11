@@ -549,7 +549,45 @@ SettingsReplaced = 2,
 /// 시작 폴더 없음 (경로).
 StartFolderMissing = 1,
 /// 설정 저장 실패 (오류).
-SettingsSaveFailed = 1,}
+SettingsSaveFailed = 1,
+// ---------- 3 사이클 (U12 ~ U16) ----------
+/// 동작 이름: 빠른 이동 (U12 FR-46).
+ActionQuickJump = 0,
+/// 빠른 이동 입력 안내.
+QuickJumpHint = 0,
+/// 빠른 이동 결과 없음.
+QuickJumpEmpty = 0,
+/// 빠른 이동: 없어진 폴더 (경로).
+QuickJumpMissing = 1,
+/// 동작 이름: 새 탭 (U15 FR-51).
+ActionNewTab = 0,
+/// 동작 이름: 탭 닫기.
+ActionCloseTab = 0,
+/// 동작 이름: 다음 탭.
+ActionNextTab = 0,
+/// 동작 이름: 이전 탭.
+ActionPrevTab = 0,
+/// 동작 이름: n 번째 탭.
+ActionSelectTab = 1,
+/// 동작 이름: 마지막 탭.
+ActionLastTab = 0,
+/// 동작 이름: 선택 폴더를 새 탭으로.
+ActionOpenInNewTab = 0,
+/// 설정: 열린 폴더까지 펼치기 (U14 FR-55).
+SidebarExpandLabel = 0,
+/// 탭 줄 [+] 툴팁.
+TabNew = 0,
+/// 탭 닫기 단추 툴팁.
+TabClose = 0,
+/// 설정: 테마 (U13 FR-53).
+ThemeLabel = 0,
+/// 테마: 시스템 설정 따르기.
+ThemeSystem = 0,
+/// 테마: 라이트.
+ThemeLight = 0,
+/// 테마: 다크.
+ThemeDark = 0,
+}
 
 /// 문구 (현재 언어 = 한국어).
 pub const fn text(key: StrKey) -> &'static str {

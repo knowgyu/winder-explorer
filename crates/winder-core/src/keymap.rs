@@ -226,6 +226,21 @@ pub enum KeyAction {
     OpenSettings,
     /// 사이드바 (폴더 트리) 숨기기 · 보이기 (Ctrl+B, U9 FR-37).
     ToggleSidebar,
+    /// 빠른 이동 (Ctrl+P, U12 FR-46).
+    QuickJump,
+    /// 새 탭 (Ctrl+T, U15 FR-51).
+    NewTab,
+    /// 탭 닫기 (Ctrl+W, 마지막 탭 = 창 닫기).
+    CloseTab,
+    /// 다음 · 이전 탭 (Ctrl+Tab · Ctrl+Shift+Tab).
+    CycleTab {
+        /// 이전 방향.
+        reverse: bool,
+    },
+    /// n 번째 탭 (Ctrl+1 ~ 8, 0 부터).
+    SelectTab(u8),
+    /// 마지막 탭 (Ctrl+9).
+    LastTab,
 }
 
 /// Winder 화면 파일 조작 키의 동작 (BR-O-39). 기본 보기에서는 쓰지 않는다 (기본 보기 가속키, BR-O-01).
@@ -380,11 +395,8 @@ pub fn default_keymap() -> Keymap {
             KeyAction::Cancel,
         ),
         bind(KeyChord::ctrl(Letter('N')), global(), KeyAction::NewWindow),
-        bind(
-            KeyChord::ctrl(Letter('W')),
-            global(),
-            KeyAction::CloseWindow,
-        ),
+        // U15 (FR-51): Ctrl+W = 탭 닫기 (마지막 탭이면 창 닫기, 탐색기 탭과 같음).
+        bind(KeyChord::ctrl(Letter('W')), global(), KeyAction::CloseTab),
         bind(
             KeyChord::plain(Function(6)),
             global(),
@@ -464,6 +476,40 @@ pub fn default_keymap() -> Keymap {
         KeyChord::ctrl(Letter('B')),
         global(),
         KeyAction::ToggleSidebar,
+    ));
+    // U15 (FR-51): 탭 키 (탐색기 탭과 같음).
+    bindings.push(bind(
+        KeyChord::ctrl(Letter('T')),
+        global(),
+        KeyAction::NewTab,
+    ));
+    bindings.push(bind(
+        KeyChord::ctrl(KeyCode::Tab),
+        global(),
+        KeyAction::CycleTab { reverse: false },
+    ));
+    bindings.push(bind(
+        KeyChord::ctrl_shift(KeyCode::Tab),
+        global(),
+        KeyAction::CycleTab { reverse: true },
+    ));
+    for n in 1..=8u8 {
+        bindings.push(bind(
+            KeyChord::ctrl(KeyCode::Digit(n)),
+            global(),
+            KeyAction::SelectTab(n - 1),
+        ));
+    }
+    bindings.push(bind(
+        KeyChord::ctrl(KeyCode::Digit(9)),
+        global(),
+        KeyAction::LastTab,
+    ));
+    // U12 (FR-46): 빠른 이동 Ctrl+P (탐색기 키와 겹치지 않음).
+    bindings.push(bind(
+        KeyChord::ctrl(Letter('P')),
+        global(),
+        KeyAction::QuickJump,
     ));
     // U3 (BR-O-39): 기본 보기 밖 Ctrl+Z · Y.
     let undo_contexts = || {

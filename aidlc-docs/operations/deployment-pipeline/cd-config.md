@@ -49,3 +49,9 @@ git push origin v0.1.0
 - `tools/publish-public.ps1 -Tag v0.2.0 -Push` → 공개 저장소 커밋 86a663e · 태그 v0.2.0 (개발 저장소 c73510c)
 - Release 워크플로 48717054391 성공, 자산 `winder-v0.2.0-x64.exe` (3,327,488 B) SHA-256 일치, 실행 확인 후 게시 (Latest)
 - 이슈 #2 · #3 · #4 · #6 닫음 (#1 · #5 는 v0.1.1). 열린 이슈 0
+
+## v0.2.1 (2026-12-11)
+
+- 공개 커밋 14069bd, 개발 커밋 e987063
+- Release workflow 성공, CI 성공, SHA-256 일치, 실행 확인
+- 게시 2026-12-11T08:52:39Z (Latest)

@@ -16,8 +16,8 @@ use common::{
 };
 use proptest::prelude::*;
 use winder_core::column::{
-    Column, ColumnId, ColumnModel, ColumnNav, DEFAULT_COLUMN_WIDTH, SelectMode, TypeAhead,
-    plan_navigation, rename_prefix, type_ahead,
+    Column, ColumnId, ColumnModel, ColumnNav, DEFAULT_COLUMN_WIDTH, MAX_FOLDER_COLUMNS, SelectMode,
+    TypeAhead, plan_navigation, rename_prefix, type_ahead,
 };
 use winder_core::history::HISTORY_LIMIT;
 use winder_core::path::fold_case;
@@ -61,6 +61,7 @@ proptest! {
         let mut renames = 0u8;
         for op in &ops {
             let active = rig.model().active;
+            let active_folder = rig.model().columns[active].folder.clone();
             let history = rig.state.panes[0].history.clone();
             let command = apply_column_op(&mut rig, &folders, op, &mut renames);
             prop_assert_eq!(column_invariants(&rig.state), Ok(()), "{:?}", op);
@@ -69,7 +70,10 @@ proptest! {
             if let Some(command) = command
                 && keeps_active(&command, active)
             {
-                prop_assert_eq!(rig.model().active, active, "{:?}", op);
+                // FR-45: 열 상한으로 왼쪽 열이 잘리면 번호는 줄지만 활성 열 폴더는 같다.
+                prop_assert!(rig.model().active <= active, "{:?}", op);
+                let now = &rig.model().columns[rig.model().active].folder;
+                prop_assert!(now.same_place(&active_folder), "{:?}", op);
                 prop_assert_eq!(&rig.state.panes[0].history, &history, "{:?}", op);
             }
         }
@@ -104,14 +108,14 @@ proptest! {
         let already_open = model.columns[k].selection.items == std::slice::from_ref(&folder);
         rig.click(k, &folder);
         let after = rig.model();
-        if already_open {
-            prop_assert_eq!(after.columns.len(), model.columns.len());
-        } else {
-            prop_assert_eq!(after.columns.len(), k + 2);
-        }
-        prop_assert_eq!(after.columns[k + 1].folder.item_id(), Some(&folder));
-        for i in 0..=k {
-            prop_assert!(after.columns[i].folder.same_place(&model.columns[i].folder));
+        let untrimmed = if already_open { model.columns.len() } else { k + 2 };
+        // FR-45: 상한 (4) 을 넘은 만큼만 왼쪽 열이 잘린다.
+        let shift = untrimmed.saturating_sub(after.columns.len());
+        prop_assert!(shift <= untrimmed.saturating_sub(MAX_FOLDER_COLUMNS));
+        prop_assert_eq!(after.columns.len(), untrimmed - shift);
+        prop_assert_eq!(after.columns[k + 1 - shift].folder.item_id(), Some(&folder));
+        for i in shift..=k {
+            prop_assert!(after.columns[i - shift].folder.same_place(&model.columns[i].folder));
         }
         prop_assert_eq!(column_invariants(&rig.state), Ok(()));
     }
@@ -216,10 +220,16 @@ proptest! {
                 let now: Vec<&Location> = after.columns.iter().map(|c| &c.folder).collect();
                 prop_assert_eq!(before, now);
             }
-            ColumnNav::Rebuild { keep, .. } => {
-                prop_assert!(after.root.same_place(&place(&root_id, "")));
-                for i in 0..keep {
-                    prop_assert_eq!(after.columns[i].id, model.columns[i].id);
+            ColumnNav::Rebuild { keep, path } => {
+                // FR-45: 상한을 넘으면 왼쪽 열이 잘리고 뿌리가 내려간다.
+                let shift = (keep + path.len()).saturating_sub(after.columns.len());
+                prop_assert!(shift <= (keep + path.len()).saturating_sub(MAX_FOLDER_COLUMNS));
+                if shift == 0 {
+                    prop_assert!(after.root.same_place(&place(&root_id, "")));
+                }
+                prop_assert!(after.root.same_place(&after.columns[0].folder));
+                for i in shift..keep {
+                    prop_assert_eq!(after.columns[i - shift].id, model.columns[i].id);
                 }
             }
             ColumnNav::Reroot(_) => prop_assert_eq!(after.columns.len(), 1),

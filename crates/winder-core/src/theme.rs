@@ -54,9 +54,51 @@ impl Rgb {
 /// Windows 기본 강조색 (강조색을 읽지 못할 때).
 pub const DEFAULT_ACCENT: Rgb = Rgb::new(0x00, 0x67, 0xC0);
 
-/// 테마 판정 입력 (BR-F-60 ~ 62). 1차는 라이트 1종이라 모드 값이 없다.
+/// 테마 선택 (U13 FR-53, 설정 `[general] theme`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ThemeMode {
+    /// Windows "앱 모드" 설정 따르기.
+    #[default]
+    System,
+    /// 라이트.
+    Light,
+    /// 다크.
+    Dark,
+}
+
+impl ThemeMode {
+    /// 모든 값 (설정 창 목록 순서).
+    pub const ALL: [ThemeMode; 3] = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark];
+
+    /// 파일 이름.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    /// 이름 → 값.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.name() == name)
+    }
+
+    /// 다크로 그리는지 (`system_dark` = Windows 앱 모드가 다크).
+    pub fn is_dark(self, system_dark: bool) -> bool {
+        match self {
+            Self::System => system_dark,
+            Self::Light => false,
+            Self::Dark => true,
+        }
+    }
+}
+
+/// 테마 판정 입력 (BR-F-60 ~ 62, U13 FR-53).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ThemeInfo {
+    /// 다크로 그림 (테마 선택 + Windows 앱 모드로 정함, 고대비면 무시).
+    pub dark: bool,
     /// 시스템 강조색.
     pub accent: Rgb,
     /// 고대비 테마 사용 중 (시스템 색 사용, Mica 끔, BR-F-62).
@@ -68,6 +110,7 @@ pub struct ThemeInfo {
 impl Default for ThemeInfo {
     fn default() -> Self {
         Self {
+            dark: false,
             accent: DEFAULT_ACCENT,
             high_contrast: false,
             accent_on_title_bar: false,
@@ -167,6 +210,28 @@ impl Palette {
         }
     }
 
+    /// 다크 팔레트 (U13 FR-53, Windows 11 탐색기 다크 색 기준).
+    pub fn dark(accent: Rgb) -> Self {
+        Self {
+            background: Rgb::new(0x19, 0x19, 0x19),
+            text: Rgb::new(0xF2, 0xF2, 0xF2),
+            secondary_text: Rgb::new(0xA8, 0xA8, 0xA8),
+            selection: accent,
+            selection_text: if accent.luminance() > 0.5 {
+                NEAR_BLACK
+            } else {
+                WHITE
+            },
+            separator: Rgb::new(0x33, 0x33, 0x33),
+            banner_background: Rgb::new(0x43, 0x35, 0x19),
+            banner_text: Rgb::new(0xF2, 0xF2, 0xF2),
+            surface: Rgb::new(0x20, 0x20, 0x20),
+            hover: Rgb::new(0x2D, 0x2D, 0x2D),
+            pressed: Rgb::new(0x38, 0x38, 0x38),
+            accent,
+        }
+    }
+
     /// 고대비 팔레트 = 시스템 색 (NFR 5절 접근성, BR-F-62).
     pub fn high_contrast(system: &SystemColors) -> Self {
         Self {
@@ -222,10 +287,12 @@ impl Palette {
     }
 }
 
-/// 테마 → 팔레트 (BR-F-60 · 62 · 63). 고대비이고 시스템 색이 있으면 시스템 색, 아니면 라이트.
+/// 테마 → 팔레트 (BR-F-60 · 62 · 63, U13 FR-53). 고대비이고 시스템 색이 있으면 시스템 색, 다크면 다크,
+/// 아니면 라이트.
 pub fn palette(theme: &ThemeInfo, system: Option<&SystemColors>) -> Palette {
     match system {
         Some(colors) if theme.high_contrast => Palette::high_contrast(colors),
+        _ if theme.dark => Palette::dark(theme.accent),
         _ => Palette::light(theme.accent),
     }
 }

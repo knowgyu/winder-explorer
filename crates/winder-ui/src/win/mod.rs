@@ -16,9 +16,11 @@ pub(crate) mod nav_buttons;
 // U4 (계획 Step C12): 미리보기 처리기 자리 (LC-39 화면 쪽, 트랙 UP). UC ↔ UP 경계 = 이 모듈의 공개 함수.
 pub(crate) mod preview_host;
 pub(crate) mod probe;
+pub(crate) mod quick_jump;
 pub(crate) mod render;
 pub(crate) mod search_box;
 pub(crate) mod settings_dialog;
+pub(crate) mod sidebar_top;
 // U4 (계획 Step C12): 창 오른쪽 패널 · 경계 (LC-44, 트랙 UP).
 pub(crate) mod side_panel;
 pub(crate) mod status;
@@ -96,10 +98,17 @@ pub(crate) enum UiEvent {
         /// 사용자 선택인지.
         user: bool,
     },
-    /// 폴더 트리 즐겨찾기 루트 위치 (작업 스레드에서 해석한 PIDL).
-    TreeRoot(AppResult<Location>),
-    /// 고정 폴더 해석 끝 (U9 FR-39, 작업 스레드): 요청한 경로 목록 · 찾은 위치 (못 찾은 경로는 빠짐).
-    PinRoots(Vec<String>, Vec<Location>),
+    /// 빠른 이동 기록 · 알려진 폴더 · 드라이브 읽기 결과 (U12).
+    JumpData(Box<app::jump_ui::JumpData>),
+    /// 빠른 이동에서 고른 경로 확인 결과 (U12).
+    JumpChosen {
+        /// 경로.
+        path: String,
+        /// 폴더가 있음.
+        exists: bool,
+        /// 새 탭으로.
+        new_tab: bool,
+    },
     /// 폴더 트리 노드가 늘었음 (`OnAfterExpand` · `OnItemAdded`, 따라가기 계속, U2 BR-N-42).
     TreeExpanded,
     /// U3 파일 조작 화면 사건 (트랙 C1 `app/ops.rs` 가 정의 · 처리, 계획 Step O12 연결).

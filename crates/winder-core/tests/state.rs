@@ -982,6 +982,7 @@ fn theme_changes_apply_only_when_different() {
     let mut state = new_state();
     assert!(reduce(&mut state, Command::ThemeChanged(ThemeInfo::default())).is_empty());
     let changed = ThemeInfo {
+        dark: false,
         accent: Rgb::new(0x88, 0x17, 0x98),
         high_contrast: true,
         accent_on_title_bar: true,

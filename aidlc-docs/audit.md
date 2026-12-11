@@ -2404,3 +2404,134 @@ Winder같은거 어때"
 **Context**: E2E 재확인 수정 2건 (D-E2E-01 설정 창 Esc 뒤 [바꾸기], D-E2E-02 좁은 머리 줄 주소창) 게시
 
 ---
+
+## Deployment Execution - v0.2.1 게시 완료
+**Timestamp**: 2026-12-11T08:53:00Z
+**User Input**: (hook 기록 2026-12-11T08:40:00Z)
+**AI Response**: "공개 저장소 커밋 14069bd, 태그 v0.2.1. Release workflow 성공, CI 성공. 받은 exe SHA-256 일치, 실행 확인 (--config-dir 임시 폴더). Release 를 Latest 로 게시: https://github.com/knowgyu/winder-explorer/releases/tag/v0.2.1"
+**Context**: Deployment Execution (v0.2.1), 개발 저장소 e987063
+
+---
+## 사용자 입력 (hook 자동 기록)
+**Timestamp**: 2026-12-11T09:43:05Z
+**User Input**: "ai기능을 추가할만한 게 있나? "
+**Context**: 2 사이클 완료 (v0.2.0 게시, 이슈 #1 ~ #6 닫음) · UserPromptSubmit hook
+
+---
+
+
+## AI 기능 추가 문의 (Next Cycle Idea)
+**Timestamp**: 2026-12-11T09:43:05Z
+**User Input**: (hook 기록 2026-12-11T09:43:05Z)
+**AI Response**: "AI 기능 후보 5개 (자연어 검색 · 미리보기 요약 · 일괄 이름 제안 · 폴더 정리 제안 · 이미지 내용 검색) 와 제약 (NFR-13 외부 통신 없음, 파일 내용 외부 전송, API 키 · 비용, 로컬 모델 크기 · NPU 필요) 안내. 추천 = 자연어 검색 → 필터 변환부터, 기본 꺼짐 · 사용자 API 키 · 보낼 내용 표시. 진행 여부 질문"
+**Context**: 다음 사이클 범위 문의 (작업 변경 없음)
+
+---
+## 사용자 입력 (hook 자동 기록)
+**Timestamp**: 2026-12-11T09:44:26Z
+**User Input**: "ai기능이 아니러 그냥 뭔가 추가한다면? 그리고 사이드바나 디자인 그거했었나? 스샷좀"
+**Context**: 2 사이클 완료 (v0.2.0 게시, 이슈 #1 ~ #6 닫음) · UserPromptSubmit hook
+
+---
+
+
+## 화면 캡처 · 추가 기능 문의
+**Timestamp**: 2026-12-11T09:44:26Z
+**User Input**: (hook 기록 2026-12-11T09:44:26Z)
+**AI Response**: "v0.2.1 exe 를 임시 설정 폴더로 실행해 화면 6장 캡처 (자세히 보기, 사이드바 위쪽, 칼럼뷰, 4분할, 설정 일반 · 단축키) 후 전달, 실행한 프로세스 종료. 사이드바 · 디자인 작업은 v0.2.0 에 반영됐으나 설정 창 · 명령 모음 간격 등 여전히 단순함을 안내. AI 외 추가 기능 후보 (탭, 다크 모드, 빠른 이동, 일괄 이름 바꾸기, pane 간 복사 · 이동, 폴더 크기, 작업 공간 저장) 제시"
+**Context**: 다음 사이클 범위 문의 (작업 변경 없음)
+
+---
+## 사용자 입력 (hook 자동 기록)
+**Timestamp**: 2026-12-11T09:45:56Z
+**User Input**: "사이드바가 좀 바뀌어야할듯. 고정된 뭔가 있고 그냥 그 탐색기스샷찍으면 나오는 바이브있잖아? 그리고 조금 더 이쁘게 못하나? 이쁘게란게 좀 어렵긴한가 테마기능도없고.."
+**Context**: 2 사이클 완료 (v0.2.0 게시, 이슈 #1 ~ #6 닫음) · UserPromptSubmit hook
+
+---
+
+
+## 사이드바 · 디자인 개선 문의
+**Timestamp**: 2026-12-11T09:45:56Z
+**User Input**: (hook 기록 2026-12-11T09:45:56Z)
+**AI Response**: "Windows 11 탐색기형 사이드바 (홈 · 고정 폴더 · 내 PC · 드라이브 · 네트워크 고정 구역, 깊게 펼치지 않음) 와 디자인 개선 (Mica 가 설정돼 있지만 내용이 흰색으로 덮여 안 보임, 라이트 · 다크 · 시스템 테마) 가능 안내. 3 사이클 = 디자인 기반 · 테마 → 사이드바 → 설정 창 · 명령 모음, v0.3.0 제안. 시작 여부 질문"
+**Context**: 다음 사이클 범위 문의 (작업 변경 없음)
+
+---
+## 사용자 입력 (hook 자동 기록)
+**Timestamp**: 2026-12-11T09:46:33Z
+**User Input**: "빠른이동 좋고, 이거 탭이 따로없네? 탭도 만들자. "
+**Context**: 2 사이클 완료 (v0.2.0 게시, 이슈 #1 ~ #6 닫음) · UserPromptSubmit hook
+
+---
+
+
+## Workspace Detection (3 사이클)
+**Timestamp**: 2026-12-11T09:46:33Z
+**User Input**: (hook 기록 2026-12-11T09:46:33Z)
+**AI Response**: "3 사이클 시작. 범위 = Windows 11 탐색기형 사이드바, 디자인 · 테마 (Mica 노출, 라이트 · 다크 · 시스템), 탭, 빠른 이동 (Ctrl+P), 설정 창 · 명령 모음 정돈. 2 사이클 상태를 aidlc-state-cycle2.md 로 보관, 새 상태 파일 작성. Brownfield (crate 4개, Rust 약 81,000 줄), 기존 탭 · 빠른 이동 코드 없음. Reverse Engineering SKIP 제안 (1 · 2 사이클 산출물로 대체). 완료 메시지 제시, 승인 대기"
+**Context**: INCEPTION - Workspace Detection (3 사이클)
+
+---
+## 사용자 입력 (hook 자동 기록)
+**Timestamp**: 2026-12-11T09:47:17Z
+**User Input**: "그리고 pane들 계속 넓어질텐데 뭐 최대 4개뎁스랑까 뭐랄까 그 알아서 너무 루트부터 보이지않게..? 일던 이거도 ai dlc해가지고 알아서 쭉쭉 추천안대로 진행해 리뷰안해도돼 머두 추천안으로해서 aidlc태워봐"
+**Context**: INCEPTION - Workspace Detection (승인 대기) · UserPromptSubmit hook
+
+---
+
+
+## 일괄 위임 · Inception (3 사이클)
+**Timestamp**: 2026-12-11T09:47:17Z
+**User Input**: (hook 기록 2026-12-11T09:47:17Z)
+**AI Response**: "Workspace Detection 승인 + 3 사이클 일괄 위임 (모든 질문 추천값, 리뷰 생략, v0.3.0 Release 까지) 으로 기록. 칼럼뷰 열 최대 4개 요구를 범위에 추가. Requirements Analysis (질문 16개 = 추천값, FR-45 ~ 56, NFR-23 ~ 27), User Stories (US-53 ~ 60), Workflow Planning, Application Design (minimal), Units Generation (U11 ~ U16) 작성. Construction 시작"
+**Context**: INCEPTION 전체 (3 사이클, 일괄 위임)
+
+---
+
+## Code Generation - U12 quick-jump (3 사이클)
+**Timestamp**: 2026-12-11T10:40:00Z
+**User Input**: (위임 진행, 새 입력 없음)
+**AI Response**: "core jump.rs (기록 · 점수 · 퍼지 순위) + 시험 9개, shell known.rs · jump 파일 IO, UI 빠른 이동 창 (Ctrl+P) · 방문 기록 연결. check.ps1 통과, release 화면 확인 (dwn → 다운로드 이동, jump.tsv 저장)"
+**Context**: CONSTRUCTION - U12 완료 → U13 theme
+
+---
+
+## Code Generation - U13 theme (3 사이클)
+**Timestamp**: 2026-12-11T11:20:00Z
+**User Input**: (위임 진행, 새 입력 없음)
+**AI Response**: "테마 선택 (시스템 · 라이트 · 다크), 다크 팔레트, 다크 제목 표시줄 · 셸 컨트롤, 설정 창 [테마]. check.ps1 통과, release 화면 확인 (다크 전체 적용). Mica 클라이언트 영역은 제외 (K-C3-01)"
+**Context**: CONSTRUCTION - U13 완료 → U14 sidebar-v3
+
+---
+
+## Code Generation - U14 sidebar-v3 (3 사이클)
+**Timestamp**: 2026-12-11T12:10:00Z
+**User Input**: (위임 진행, 새 입력 없음)
+**AI Response**: "탐색기형 사이드바: 고정 영역 (알려진 폴더 · 고정 폴더) + 트리 (내 PC · 네트워크), 따라가기 기본 = 펼치지 않음, 다크 트리 색. check.ps1 통과, release 화면 확인"
+**Context**: CONSTRUCTION - U14 완료 → U15 tabs
+
+---
+
+## Code Generation - U15 tabs (3 사이클)
+**Timestamp**: 2026-12-11T13:10:00Z
+**User Input**: (위임 진행, 새 입력 없음)
+**AI Response**: "탭: core 탭 상태 (숨김 · 다시 보임 재사용), Ctrl+T · W · Tab · 1~9, 탭 줄 UI. 탭 전환 시 이전 탭 폴더가 남던 결함 수정 (같은 pane 번호 재사용 시 다시 이동). check.ps1 통과, release 화면 확인. 세션은 활성 탭만 저장 (K-C3-02)"
+**Context**: CONSTRUCTION - U15 완료 → U16 polish
+
+---
+
+## Code Generation - U16 polish (3 사이클)
+**Timestamp**: 2026-12-11T13:40:00Z
+**User Input**: (위임 진행, 새 입력 없음)
+**AI Response**: "설정 창 테마 따름 (다크 제목 표시줄 · 바탕 · 글자), 범주 목록 Windows 11 설정 앱 모양. check.ps1 통과 (757), release 화면 확인. 콤보 상자 밝은 바탕 = K-C3-03"
+**Context**: CONSTRUCTION - U16 완료 → Build and Test
+
+---
+
+## Build and Test - 3 사이클
+**Timestamp**: 2026-12-11T14:05:00Z
+**User Input**: (위임 진행, 새 입력 없음)
+**AI Response**: "check.ps1 통과 (757), 시작 첫 프레임 282.1 ms (기준 통과, K-C3-04 증가 기록), 화면 확인 결과 · 알려진 항목 K-C3-01 ~ 04 · 사람 확인 E-21 ~ 24 를 build-and-test-summary.md 에 기록. 버전 0.3.0, README 갱신"
+**Context**: CONSTRUCTION - Build and Test 완료 → Deployment Execution v0.3.0 (게시는 사용자 사전 위임 '다 푸시하고 릴리즈 태그 뭐 다 알아서 해')
+
+---

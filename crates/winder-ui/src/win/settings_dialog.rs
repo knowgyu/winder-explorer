@@ -21,6 +21,7 @@ use winder_core::settings::{
 use winder_core::sidebar::{self, SidebarSetting};
 use winder_core::state::Command;
 use winder_core::strings::{StrKey, text, text_with};
+use winder_core::theme::ThemeMode;
 use winder_core::view::{ICON_EXTRA_LARGE, ICON_LARGE, ICON_MEDIUM, ICON_SMALL, ViewMode};
 use winder_shell::boundary::ShellResultExt as _;
 use winder_shell::{log_warn, system};
@@ -103,7 +104,10 @@ const ID_RESTORE: u16 = 118;
 const ID_REMEMBER: u16 = 120;
 const ID_VIEW_LABEL: u16 = 121;
 const ID_VIEW: u16 = 122;
+const ID_THEME_LABEL: u16 = 123;
+const ID_THEME: u16 = 124;
 const ID_FOLLOW: u16 = 130;
+const ID_EXPAND: u16 = 139;
 const ID_HIDDEN: u16 = 131;
 const ID_WIDTH_LABEL: u16 = 132;
 const ID_WIDTH: u16 = 133;
@@ -146,6 +150,12 @@ const KINDS: [StartKind; 4] = [
     StartKind::Desktop,
     StartKind::Folder,
 ];
+const THEMES: [(ThemeMode, StrKey); 3] = [
+    (ThemeMode::System, StrKey::ThemeSystem),
+    (ThemeMode::Light, StrKey::ThemeLight),
+    (ThemeMode::Dark, StrKey::ThemeDark),
+];
+
 const POLICIES: [(RestorePolicy, StrKey); 3] = [
     (RestorePolicy::Ask, StrKey::RestorePolicyAsk),
     (RestorePolicy::Always, StrKey::RestorePolicyAlways),
@@ -225,6 +235,30 @@ struct Dialog {
     pending: Option<Pending>,
     _font: Option<GdiFont>,
     _title_font: Option<GdiFont>,
+    /// U16: 주 창과 같은 색 (다크 · 라이트 · 고대비).
+    colors: Colors,
+}
+
+/// U16 설정 창 색 (붓은 창이 끝까지 보관).
+struct Colors {
+    palette: winder_core::theme::Palette,
+    /// 왼쪽 범주 열 바탕.
+    left: crate::win::SolidBrush,
+    /// 오른쪽 바탕.
+    right: crate::win::SolidBrush,
+    /// 입력 상자 · 목록 바탕.
+    field: crate::win::SolidBrush,
+}
+
+impl Colors {
+    fn new(palette: winder_core::theme::Palette) -> Self {
+        Self {
+            palette,
+            left: crate::win::SolidBrush::new(palette.surface),
+            right: crate::win::SolidBrush::new(palette.background),
+            field: crate::win::SolidBrush::new(palette.surface),
+        }
+    }
 }
 
 thread_local! {
@@ -239,7 +273,7 @@ pub(crate) fn show(inner: &Inner) {
         let _ = unsafe { SetForegroundWindow(hwnd) };
         return;
     }
-    if let Err(error) = create(inner.hwnd.get(), inner.dpi()) {
+    if let Err(error) = create(inner.hwnd.get(), inner.dpi(), &inner.theme_info()) {
         log_warn!("설정 창을 열지 못했습니다: {error}");
     }
 }
@@ -277,7 +311,7 @@ fn apply(change: impl FnOnce(&mut Settings)) {
     }
 }
 
-fn create(owner: HWND, dpi: u32) -> AppResult<()> {
+fn create(owner: HWND, dpi: u32, info: &winder_core::theme::ThemeInfo) -> AppResult<()> {
     let icc = INITCOMMONCONTROLSEX {
         dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
         dwICC: ICC_LISTVIEW_CLASSES,
@@ -357,8 +391,22 @@ fn create(owner: HWND, dpi: u32) -> AppResult<()> {
             pending: None,
             _font: font,
             _title_font: title_font,
+            colors: Colors::new(crate::win::theme::palette_for(info)),
         });
     });
+    // U16: 제목 표시줄 · 컨트롤을 주 창 테마에 맞춤. 다크에서 확인란 · 단추 글자는 클래식 그리기 (글자 색 적용).
+    let dark = info.dark && !info.high_contrast;
+    let _ = crate::win::theme::apply_frame(hwnd, info);
+    crate::win::theme::apply_control(hwnd, dark);
+    if dark {
+        for id in check_ids(hwnd) {
+            let empty = windows::core::w!("");
+            // SAFETY: 우리 설정 창의 확인란 · 라디오 단추, 정적 빈 문자열.
+            let _ = unsafe {
+                windows::Win32::UI::Controls::SetWindowTheme(item(hwnd, id), empty, empty)
+            };
+        }
+    }
     fill(hwnd);
     filter_pages(hwnd);
     show_page(hwnd, page, false);
@@ -448,7 +496,13 @@ fn build(hwnd: HWND, dpi: u32, font: Option<&GdiFont>) -> AppResult<(Vec<Place>,
         spec(
             "ListBox",
             "",
-            WS_VISIBLE | WS_TABSTOP | WS_GROUP | WS_VSCROLL | WINDOW_STYLE(LBS_NOTIFY),
+            WS_VISIBLE
+                | WS_TABSTOP
+                | WS_GROUP
+                | WS_VSCROLL
+                | WINDOW_STYLE(
+                    LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT,
+                ),
             ID_PAGES,
             None,
             (MARGIN, MARGIN + 40, LEFT_W - MARGIN, 0),
@@ -562,6 +616,21 @@ fn build(hwnd: HWND, dpi: u32, font: Option<&GdiFont>) -> AppResult<(Vec<Place>,
         spec("ComboBox", "", combo, ID_VIEW, p, (0, 124, 240, 300)),
         fixed,
     ));
+    specs.push((
+        spec(
+            "Static",
+            label(StrKey::ThemeLabel),
+            plain,
+            ID_THEME_LABEL,
+            p,
+            (0, 172, 480, 20),
+        ),
+        fixed,
+    ));
+    specs.push((
+        spec("ComboBox", "", combo, ID_THEME, p, (0, 196, 240, 200)),
+        fixed,
+    ));
     // 2 탐색 창.
     let p = Some(2);
     specs.push((
@@ -578,11 +647,22 @@ fn build(hwnd: HWND, dpi: u32, font: Option<&GdiFont>) -> AppResult<(Vec<Place>,
     specs.push((
         spec(
             "Button",
+            label(StrKey::SidebarExpandLabel),
+            check(false),
+            ID_EXPAND,
+            p,
+            (20, 88, 460, 24),
+        ),
+        fixed,
+    ));
+    specs.push((
+        spec(
+            "Button",
             label(StrKey::SidebarHiddenLabel),
             check(false),
             ID_HIDDEN,
             p,
-            (0, 88, 480, 24),
+            (0, 116, 480, 24),
         ),
         fixed,
     ));
@@ -593,7 +673,7 @@ fn build(hwnd: HWND, dpi: u32, font: Option<&GdiFont>) -> AppResult<(Vec<Place>,
             plain,
             ID_WIDTH_LABEL,
             p,
-            (0, 126, 180, 20),
+            (0, 154, 180, 20),
         ),
         fixed,
     ));
@@ -604,7 +684,7 @@ fn build(hwnd: HWND, dpi: u32, font: Option<&GdiFont>) -> AppResult<(Vec<Place>,
             edit(ES_NUMBER),
             ID_WIDTH,
             p,
-            (188, 122, 80, 26),
+            (188, 150, 80, 26),
         )),
         fixed,
     ));
@@ -615,7 +695,7 @@ fn build(hwnd: HWND, dpi: u32, font: Option<&GdiFont>) -> AppResult<(Vec<Place>,
             plain,
             ID_PINS_LABEL,
             p,
-            (0, 164, 480, 20),
+            (0, 192, 480, 20),
         ),
         fixed,
     ));
@@ -626,7 +706,7 @@ fn build(hwnd: HWND, dpi: u32, font: Option<&GdiFont>) -> AppResult<(Vec<Place>,
             WS_TABSTOP | WS_GROUP | WS_BORDER | WS_VSCROLL | WINDOW_STYLE(LBS_NOTIFY),
             ID_PINS,
             p,
-            (0, 188, 380, 0),
+            (0, 216, 380, 0),
         ),
         (false, true),
     ));
@@ -637,7 +717,7 @@ fn build(hwnd: HWND, dpi: u32, font: Option<&GdiFont>) -> AppResult<(Vec<Place>,
             push,
             ID_PIN_UP,
             p,
-            (388, 188, 100, 26),
+            (388, 216, 100, 26),
         ),
         fixed,
     ));
@@ -648,7 +728,7 @@ fn build(hwnd: HWND, dpi: u32, font: Option<&GdiFont>) -> AppResult<(Vec<Place>,
             push,
             ID_PIN_DOWN,
             p,
-            (388, 220, 100, 26),
+            (388, 248, 100, 26),
         ),
         fixed,
     ));
@@ -659,7 +739,7 @@ fn build(hwnd: HWND, dpi: u32, font: Option<&GdiFont>) -> AppResult<(Vec<Place>,
             push,
             ID_PIN_REMOVE,
             p,
-            (388, 252, 100, 26),
+            (388, 280, 100, 26),
         ),
         fixed,
     ));
@@ -851,6 +931,11 @@ fn build(hwnd: HWND, dpi: u32, font: Option<&GdiFont>) -> AppResult<(Vec<Place>,
     for (_, key) in VIEWS {
         combo_add(item(hwnd, ID_VIEW), text(key));
     }
+    for (_, key) in THEMES {
+        combo_add(item(hwnd, ID_THEME), text(key));
+        keywords[1].push(' ');
+        keywords[1].push_str(text(key));
+    }
     for (action, _, _, _) in key_rows(&[]) {
         keywords[PAGE_KEYS].push(' ');
         keywords[PAGE_KEYS].push_str(&action_label(action));
@@ -863,8 +948,8 @@ fn build(hwnd: HWND, dpi: u32, font: Option<&GdiFont>) -> AppResult<(Vec<Place>,
         .chain([0])
         .collect();
     send(hwnd, ID_SEARCH, EM_SETCUEBANNER, 1, cue.as_ptr() as isize);
-    // 범주 목록 줄 높이 (터치 · 클릭 여유, 디자인 기준 8 DIP 배수).
-    send(hwnd, ID_PAGES, LB_SETITEMHEIGHT, 0, scale(32, dpi) as isize);
+    // 범주 목록 줄 높이 (터치 · 클릭 여유, U16 = 36 DIP).
+    send(hwnd, ID_PAGES, LB_SETITEMHEIGHT, 0, scale(36, dpi) as isize);
     // 단축키 목록: 행 전체 선택 · 열 3개.
     let full = LVS_EX_FULLROWSELECT as isize;
     send(
@@ -1108,7 +1193,14 @@ fn fill(hwnd: HWND) {
         .unwrap_or(5);
     send(hwnd, ID_VIEW, CB_SETCURSEL, view, 0);
     enable(hwnd, ID_VIEW, !settings.general.remember_layout);
+    let theme = THEMES
+        .iter()
+        .position(|(m, _)| *m == settings.general.theme)
+        .unwrap_or(0);
+    send(hwnd, ID_THEME, CB_SETCURSEL, theme, 0);
     set_checked(hwnd, ID_FOLLOW, settings.sidebar.follow);
+    set_checked(hwnd, ID_EXPAND, settings.sidebar.expand);
+    enable(hwnd, ID_EXPAND, settings.sidebar.follow);
     set_checked(hwnd, ID_HIDDEN, settings.sidebar.hidden);
     set_text(
         item(hwnd, ID_WIDTH),
@@ -1359,13 +1451,61 @@ extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             paint_background(hwnd, HDC(wparam.0 as *mut _));
             LRESULT(1)
         }
-        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT_U16 | WM_CTLCOLORLISTBOX_U16 => {
             let hdc = HDC(wparam.0 as *mut _);
-            // SAFETY: 시스템이 넘긴 그리기 DC, 시스템 색 붓 (지우지 않음).
-            unsafe {
-                SetBkMode(hdc, TRANSPARENT);
-                LRESULT(GetSysColorBrush(COLOR_WINDOW).0 as isize)
+            let field = matches!(msg, WM_CTLCOLOREDIT_U16 | WM_CTLCOLORLISTBOX_U16);
+            DIALOG.with(|d| match d.borrow().as_ref() {
+                Some(d) => {
+                    let c = &d.colors;
+                    let back = if field {
+                        c.palette.surface
+                    } else {
+                        c.palette.background
+                    };
+                    // SAFETY: 시스템이 넘긴 그리기 DC, 창이 보관하는 붓 (지우지 않음).
+                    unsafe {
+                        SetBkMode(hdc, TRANSPARENT);
+                        let _ = windows::Win32::Graphics::Gdi::SetTextColor(
+                            hdc,
+                            windows::Win32::Foundation::COLORREF(c.palette.text.to_colorref()),
+                        );
+                        let _ = windows::Win32::Graphics::Gdi::SetBkColor(
+                            hdc,
+                            windows::Win32::Foundation::COLORREF(back.to_colorref()),
+                        );
+                    }
+                    let brush = if field { &c.field } else { &c.right };
+                    LRESULT(brush.handle().0 as isize)
+                }
+                // SAFETY: 시스템이 넘긴 그리기 DC, 시스템 색 붓 (지우지 않음).
+                None => unsafe {
+                    SetBkMode(hdc, TRANSPARENT);
+                    LRESULT(GetSysColorBrush(COLOR_WINDOW).0 as isize)
+                },
+            })
+        }
+        WM_MEASUREITEM_U16 => {
+            // SAFETY: 시스템이 넘긴 MEASUREITEMSTRUCT 포인터 (이 메시지 동안 유효).
+            if let Some(m) = unsafe {
+                (lparam.0 as *mut windows::Win32::UI::Controls::MEASUREITEMSTRUCT).as_mut()
+            } && m.CtlID == u32::from(ID_PAGES)
+            {
+                let dpi = DIALOG
+                    .with(|d| d.borrow().as_ref().map(|d| d.dpi))
+                    .unwrap_or(96);
+                m.itemHeight = scale(36, dpi) as u32;
             }
+            LRESULT(1)
+        }
+        WM_DRAWITEM_U16 => {
+            // SAFETY: 시스템이 넘긴 DRAWITEMSTRUCT 포인터 (이 메시지 동안 유효).
+            if let Some(di) = unsafe {
+                (lparam.0 as *const windows::Win32::UI::Controls::DRAWITEMSTRUCT).as_ref()
+            } && di.CtlID == u32::from(ID_PAGES)
+            {
+                draw_page_row(di);
+            }
+            LRESULT(1)
         }
         WM_CLOSE => {
             close();
@@ -1393,9 +1533,144 @@ fn paint_background(hwnd: HWND, hdc: HDC) {
             left: split,
             ..client
         };
-        FillRect(hdc, &left, GetSysColorBrush(COLOR_BTNFACE));
-        FillRect(hdc, &right, GetSysColorBrush(COLOR_WINDOW));
+        DIALOG.with(|d| match d.borrow().as_ref() {
+            Some(d) => {
+                FillRect(hdc, &left, d.colors.left.handle());
+                FillRect(hdc, &right, d.colors.right.handle());
+            }
+            None => {
+                FillRect(hdc, &left, GetSysColorBrush(COLOR_BTNFACE));
+                FillRect(hdc, &right, GetSysColorBrush(COLOR_WINDOW));
+            }
+        });
     }
+}
+
+/// U16 `WM_CTLCOLOREDIT` · `WM_CTLCOLORLISTBOX` · `WM_MEASUREITEM` · `WM_DRAWITEM`.
+const WM_CTLCOLOREDIT_U16: u32 = 0x0133;
+const WM_CTLCOLORLISTBOX_U16: u32 = 0x0134;
+const WM_MEASUREITEM_U16: u32 = 0x002C;
+const WM_DRAWITEM_U16: u32 = 0x002B;
+/// `LBS_OWNERDRAWFIXED` · `LBS_HASSTRINGS` · `LBS_NOINTEGRALHEIGHT`.
+const LBS_OWNERDRAWFIXED: u32 = 0x0010;
+const LBS_HASSTRINGS: u32 = 0x0040;
+const LBS_NOINTEGRALHEIGHT: u32 = 0x0100;
+/// `LB_GETTEXT` · `LB_GETTEXTLEN`.
+const LB_GETTEXT_U16: u32 = 0x0189;
+const LB_GETTEXTLEN_U16: u32 = 0x018A;
+
+/// 확인란 · 라디오 단추 ID (다크에서 글자 색을 적용하려고 클래식 그리기로 바꿀 대상).
+fn check_ids(hwnd: HWND) -> Vec<u16> {
+    use windows::Win32::Foundation::TRUE;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumChildWindows, GWL_STYLE, GetClassNameW, GetDlgCtrlID, GetWindowLongW,
+    };
+    unsafe extern "system" fn each(child: HWND, lparam: LPARAM) -> windows::core::BOOL {
+        let mut name = [0u16; 16];
+        // SAFETY: 열거로 받은 창, 지역 버퍼.
+        let len = unsafe { GetClassNameW(child, &mut name) }.max(0) as usize;
+        // SAFETY: 열거로 받은 창.
+        let style = unsafe { GetWindowLongW(child, GWL_STYLE) } as u32 & 0x0F;
+        if String::from_utf16_lossy(&name[..len]).eq_ignore_ascii_case("Button")
+            && matches!(style, 0x02 | 0x03 | 0x04 | 0x05 | 0x09)
+        {
+            // SAFETY: lparam = 아래 지역 Vec 의 주소 (열거 동안 유효, 이 스레드만 씀).
+            let ids = unsafe { &mut *(lparam.0 as *mut Vec<u16>) };
+            // SAFETY: 열거로 받은 창.
+            ids.push(unsafe { GetDlgCtrlID(child) } as u16);
+        }
+        TRUE
+    }
+    let mut ids: Vec<u16> = Vec::new();
+    // SAFETY: 우리 설정 창의 자식 열거, Vec 은 이 호출 동안 유효한 지역 변수.
+    let _ = unsafe {
+        EnumChildWindows(
+            Some(hwnd),
+            Some(each),
+            LPARAM(&mut ids as *mut Vec<u16> as isize),
+        )
+    };
+    ids
+}
+/// 범주 목록 한 줄 (U16): 선택 = 둥근 바탕 + 강조 막대 (Windows 11 설정 앱 모양), 나머지 = 열 바탕.
+fn draw_page_row(di: &windows::Win32::UI::Controls::DRAWITEMSTRUCT) {
+    use windows::Win32::Graphics::Gdi::{
+        CreateRoundRectRgn, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, DeleteObject,
+        DrawTextW, FillRgn, HGDIOBJ, SetTextColor,
+    };
+    use windows::Win32::UI::Controls::ODS_SELECTED;
+    if di.itemID == u32::MAX {
+        return;
+    }
+    DIALOG.with(|d| {
+        let d = d.borrow();
+        let Some(d) = d.as_ref() else {
+            return;
+        };
+        let c = &d.colors;
+        let hdc = di.hDC;
+        let r = di.rcItem;
+        let selected = (di.itemState.0 & ODS_SELECTED.0) != 0;
+        let pad = scale(4, d.dpi);
+        // SAFETY: 목록이 넘긴 그리기 DC · 사각형, 창이 보관하는 붓, 지역 영역 (그린 뒤 지움).
+        unsafe {
+            FillRect(hdc, &r, c.left.handle());
+            if selected {
+                let hover = crate::win::SolidBrush::new(c.palette.hover);
+                let radius = scale(8, d.dpi);
+                let region = CreateRoundRectRgn(
+                    r.left + pad,
+                    r.top + pad / 2,
+                    r.right - pad,
+                    r.bottom - pad / 2,
+                    radius,
+                    radius,
+                );
+                let _ = FillRgn(hdc, region, hover.handle());
+                let _ = DeleteObject(HGDIOBJ(region.0));
+                let accent = crate::win::SolidBrush::new(c.palette.accent);
+                let bar_h = (r.bottom - r.top) / 2;
+                let bar = RECT {
+                    left: r.left + pad,
+                    top: r.top + (r.bottom - r.top - bar_h) / 2,
+                    right: r.left + pad + scale(3, d.dpi),
+                    bottom: r.top + (r.bottom - r.top + bar_h) / 2,
+                };
+                FillRect(hdc, &bar, accent.handle());
+            }
+            let len = SendMessageW(
+                di.hwndItem,
+                LB_GETTEXTLEN_U16,
+                Some(WPARAM(di.itemID as usize)),
+                None,
+            )
+            .0
+            .max(0) as usize;
+            let mut buf = vec![0u16; len + 1];
+            let _ = SendMessageW(
+                di.hwndItem,
+                LB_GETTEXT_U16,
+                Some(WPARAM(di.itemID as usize)),
+                Some(LPARAM(buf.as_mut_ptr() as isize)),
+            );
+            buf.truncate(len);
+            SetBkMode(hdc, TRANSPARENT);
+            let _ = SetTextColor(
+                hdc,
+                windows::Win32::Foundation::COLORREF(c.palette.text.to_colorref()),
+            );
+            let mut text_rect = RECT {
+                left: r.left + scale(16, d.dpi),
+                ..r
+            };
+            let _ = DrawTextW(
+                hdc,
+                &mut buf,
+                &mut text_rect,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+        }
+    });
 }
 
 fn on_command(hwnd: HWND, id: u16, code: u32) {
@@ -1430,9 +1705,20 @@ fn on_command(hwnd: HWND, id: u16, code: u32) {
                 apply(|s| s.general.default_view = view);
             }
         }
+        (ID_THEME, CBN_SELCHANGE) => {
+            let index = send(hwnd, ID_THEME, CB_GETCURSEL, 0, 0);
+            if let Some(&(mode, _)) = usize::try_from(index).ok().and_then(|i| THEMES.get(i)) {
+                apply(|s| s.general.theme = mode);
+            }
+        }
         (ID_FOLLOW, BN_CLICKED) => {
             let on = checked(hwnd, ID_FOLLOW);
+            enable(hwnd, ID_EXPAND, on);
             apply(|s| s.sidebar.follow = on);
+        }
+        (ID_EXPAND, BN_CLICKED) => {
+            let on = checked(hwnd, ID_EXPAND);
+            apply(|s| s.sidebar.expand = on);
         }
         (ID_HIDDEN, BN_CLICKED) => {
             let on = checked(hwnd, ID_HIDDEN);
@@ -1557,6 +1843,7 @@ fn reset_page(hwnd: HWND) {
             let base = GeneralSetting::default();
             s.general.remember_layout = base.remember_layout;
             s.general.default_view = base.default_view;
+            s.general.theme = base.theme;
         }
         2 => {
             let pins = std::mem::take(&mut s.sidebar.pins);

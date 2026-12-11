@@ -43,6 +43,8 @@ struct SidebarUi {
     last_press: Option<Instant>,
     /// 마지막으로 화면에 맞춘 설정 (바뀌면 [`sync`] 가 반영).
     applied: Option<SidebarSetting>,
+    /// 고정 영역 창 (U14).
+    top: Option<HWND>,
 }
 
 thread_local! {
@@ -92,6 +94,7 @@ pub(crate) fn toggle_pin(inner: &Inner, path: Option<String>) {
 
 /// 설정 ↔ 화면 맞추기 (명령 처리 뒤 매번, 바뀐 것만).
 pub(crate) fn sync(inner: &Inner) {
+    refresh_top(inner);
     let now = sidebar(inner);
     let before = UI.with(|ui| ui.borrow().applied.clone());
     if before.as_ref() == Some(&now) {
@@ -100,12 +103,10 @@ pub(crate) fn sync(inner: &Inner) {
     UI.with(|ui| ui.borrow_mut().applied = Some(now.clone()));
     if let Some(tree) = inner.tree() {
         tree.set_follow_enabled(now.follow);
+        tree.set_expand(now.expand);
         if before.as_ref().is_some_and(|b| !b.follow && now.follow) {
             super::follow_active_in_tree(inner);
         }
-    }
-    if before.as_ref().is_none_or(|b| b.pins != now.pins) {
-        resolve_pins(inner, now.pins.clone());
     }
     let resized = before
         .as_ref()
@@ -239,45 +240,94 @@ pub(crate) fn capture_lost() {
     }
 }
 
-/// 고정 폴더 경로 → 위치 (작업 스레드, 경로 해석은 UI 밖: 네트워크 경로도 멈추지 않음).
-fn resolve_pins(inner: &Inner, pins: Vec<String>) {
-    use winder_shell::com::ComApartment;
-    use winder_shell::shell_tasks;
-    use winder_shell::task::{CancelToken, TaskContext};
-    let sender = inner.sender.clone();
-    super::spawn_helper("winder-pin-roots", move || {
-        let mut roots = Vec::new();
-        if let Ok(_com) = ComApartment::sta() {
-            let cancel = CancelToken::new();
-            let emit = |_| {};
-            let ctx = TaskContext::new(&cancel, &emit);
-            for path in &pins {
-                match shell_tasks::resolve_path(path, None, &ctx)
-                    .and_then(shell_tasks::ResolvedPath::into_folder)
-                {
-                    Ok(location) => roots.push(location),
-                    Err(error) => {
-                        winder_shell::log_debug!("고정 폴더를 찾지 못함 ({path}): {error}")
-                    }
-                }
-            }
+// ---------- 고정 영역 (U14 FR-55) ----------
+
+/// 고정 영역 창 만들기 (주 창 시작, 트리 다음).
+pub(crate) fn create_top(inner: &Inner) {
+    use crate::win::sidebar_top::{self, Action};
+    use windows::Win32::UI::WindowsAndMessaging::{WINDOW_EX_STYLE, WS_CHILD, WS_VISIBLE};
+    match crate::win::create_window(
+        sidebar_top::CLASS,
+        "",
+        WS_CHILD | WS_VISIBLE,
+        WINDOW_EX_STYLE::default(),
+        Some(inner.hwnd.get()),
+        0,
+    ) {
+        Ok(hwnd) => UI.with(|ui| ui.borrow_mut().top = Some(hwnd)),
+        Err(error) => {
+            winder_shell::log_warn!("사이드바 고정 영역을 만들지 못했습니다: {error}");
+            return;
         }
-        sender.send(crate::win::UiEvent::PinRoots(pins, roots));
+    }
+    sidebar_top::set_handler(|action| {
+        let Some(inner) = super::current() else {
+            return;
+        };
+        match action {
+            Action::Open(path) => {
+                let pane = inner.active();
+                dispatch(&inner, Command::AddressSubmitted(pane, path));
+            }
+            Action::Unpin(path) => toggle_pin(&inner, Some(path)),
+        }
     });
+    refresh_top(inner);
 }
 
-/// 고정 폴더 해석 끝: 아직 같은 목록이면 트리 루트에 반영하고 지금 위치를 다시 따라간다.
-pub(crate) fn pins_resolved(
-    inner: &Inner,
-    pins: &[String],
-    roots: Vec<winder_core::task::Location>,
-) {
-    if inner.state.borrow().settings.sidebar.pins != pins {
+/// 고정 영역 줄: 알려진 폴더 (고정이면 핀 표시) + 나머지 고정 폴더.
+fn top_rows(inner: &Inner) -> Vec<crate::win::sidebar_top::Row> {
+    use crate::win::sidebar_top::{Row, glyph_for};
+    use winder_core::jump::{leaf_name, same_path};
+    let pins = sidebar(inner).pins;
+    let mut rows: Vec<Row> = super::jump_ui::known()
+        .into_iter()
+        .map(|(path, name)| Row {
+            pinned: pins.iter().any(|p| same_path(p, &path)),
+            glyph: glyph_for(&path),
+            path,
+            name,
+        })
+        .collect();
+    for pin in pins {
+        if rows.iter().any(|r| same_path(&r.path, &pin)) {
+            continue;
+        }
+        rows.push(Row {
+            name: leaf_name(&pin).to_owned(),
+            glyph: '\u{E8B7}',
+            pinned: true,
+            path: pin,
+        });
+    }
+    rows
+}
+
+/// 고정 영역 내용 맞추기 (줄 수가 바뀌면 다시 배치).
+pub(crate) fn refresh_top(inner: &Inner) {
+    let Some(hwnd) = UI.with(|ui| ui.borrow().top) else {
         return;
+    };
+    let rows = top_rows(inner);
+    let current = super::jump_ui::active_path(inner);
+    if crate::win::sidebar_top::update(hwnd, rows, current, inner.palette(), inner.dpi()) {
+        layout(inner);
     }
-    if let Some(tree) = inner.tree()
-        && tree.set_pins(pins, roots)
-    {
-        super::follow_active_in_tree(inner);
+}
+
+/// 배치: 사이드바 영역 위쪽 = 고정 영역, 나머지 = 트리 (반환).
+pub(crate) fn place_top(inner: &Inner, area: Rect, dpi: u32) -> Rect {
+    let Some(hwnd) = UI.with(|ui| ui.borrow().top) else {
+        return area;
+    };
+    let rows = top_rows(inner).len();
+    let height = crate::win::sidebar_top::height(rows, dpi).min(area.bottom - area.top);
+    if area.is_empty() || height <= 0 {
+        crate::win::set_visible(hwnd, false);
+        return area;
     }
+    let top = Rect::new(area.left, area.top, area.right, area.top + height);
+    crate::win::place(hwnd, top);
+    crate::win::set_visible(hwnd, true);
+    Rect::new(area.left, area.top + height, area.right, area.bottom)
 }

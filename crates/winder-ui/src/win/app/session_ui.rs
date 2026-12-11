@@ -85,6 +85,11 @@ pub(crate) fn settings_dir() -> Option<std::path::PathBuf> {
     })
 }
 
+/// 설정 · 세션 폴더 (U12 빠른 이동 기록 파일 위치). 측정 · 검증 (`--config-dir`) 이면 그 폴더.
+pub(crate) fn config_paths() -> Option<ConfigPaths> {
+    KEEPER.with(|k| k.borrow().as_ref().and_then(|k| k.paths.clone()))
+}
+
 thread_local! {
     static KEEPER: RefCell<Option<Keeper>> = const { RefCell::new(None) };
 }
@@ -227,12 +232,16 @@ pub(crate) fn on_settings_message(wparam: WPARAM) {
 
 /// 명령 처리 뒤 (dispatch 끝): 세션 내용이 바뀌었으면 첫 변경 시각을 남기고 남은 시간 1회 타이머 (BR-G-31).
 pub(crate) fn after_dispatch(inner: &Inner) {
+    super::sync_theme(inner);
+    super::tabs_ui::sync(inner);
     super::sidebar_ui::sync(inner);
+    super::jump_ui::observe(inner);
     check(inner, false);
 }
 
 /// 타이머 (지연 만료 · 창 위치만 바뀐 경우를 잡는 느린 확인).
 pub(crate) fn tick(inner: &Inner) {
+    super::jump_ui::tick();
     check(inner, true);
 }
 

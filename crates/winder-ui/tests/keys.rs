@@ -137,10 +137,7 @@ fn key_messages_resolve_through_the_default_keymap() {
     );
     assert_eq!(resolve(0x74, NONE, Focus::Search), Some(KeyAction::Refresh));
     assert_eq!(resolve(0x4E, CTRL, editing), Some(KeyAction::NewWindow));
-    assert_eq!(
-        resolve(0x57, CTRL, Focus::Tree),
-        Some(KeyAction::CloseWindow)
-    );
+    assert_eq!(resolve(0x57, CTRL, Focus::Tree), Some(KeyAction::CloseTab));
     assert_eq!(
         resolve(0x75, NONE, Focus::View),
         Some(KeyAction::CycleFocus { reverse: false })

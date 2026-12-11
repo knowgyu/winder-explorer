@@ -238,6 +238,8 @@ pub enum KeyCommand {
     },
     /// 사이드바 숨기기 · 보이기 (U9 FR-37, 화면 계층 설정).
     ToggleSidebar,
+    /// 빠른 이동 창 (U12 FR-46, 화면 계층).
+    QuickJump,
     /// 할 일 없음 → 키를 포커스 컨트롤에 넘긴다 (예: 대기 중도 검색 결과 화면도 아닌 Esc).
     PassThrough,
 }
@@ -284,6 +286,12 @@ pub fn action_command(action: KeyAction, pane: &PaneModel) -> KeyCommand {
         // U6 (BR-G-50): 설정 창.
         KeyAction::OpenSettings => send(Command::OpenSettings),
         KeyAction::ToggleSidebar => KeyCommand::ToggleSidebar,
+        KeyAction::QuickJump => KeyCommand::QuickJump,
+        KeyAction::NewTab => send(Command::NewTab),
+        KeyAction::CloseTab => send(Command::CloseTab(None)),
+        KeyAction::CycleTab { reverse } => send(Command::CycleTab { reverse }),
+        KeyAction::SelectTab(n) => send(Command::SelectTab(usize::from(n))),
+        KeyAction::LastTab => send(Command::SelectTab(usize::MAX)),
     }
 }
 

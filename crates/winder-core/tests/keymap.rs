@@ -51,7 +51,8 @@ fn global_keys_work_in_every_context() {
     }
     global(&map, KeyChord::plain(Function(5)), KeyAction::Refresh);
     global(&map, KeyChord::ctrl(Letter('N')), KeyAction::NewWindow);
-    global(&map, KeyChord::ctrl(Letter('W')), KeyAction::CloseWindow);
+    // U15: Ctrl+W = 탭 닫기 (마지막 탭 = 창 닫기).
+    global(&map, KeyChord::ctrl(Letter('W')), KeyAction::CloseTab);
     global(
         &map,
         KeyChord::plain(Function(6)),
@@ -358,7 +359,11 @@ fn split_keys_are_global_and_do_not_shadow_explorer_keys() {
     );
     for context in KeyContext::ALL {
         assert_eq!(map.resolve(KeyChord::ctrl_alt(Letter('E')), context), None);
-        assert_eq!(map.resolve(KeyChord::ctrl(KeyCode::Tab), context), None);
+        // U15: Ctrl+Tab = 다음 탭 (탐색기 탭과 같음).
+        assert_eq!(
+            map.resolve(KeyChord::ctrl(KeyCode::Tab), context),
+            Some(KeyAction::CycleTab { reverse: false })
+        );
     }
     assert!(map.find_conflicts().is_empty());
 }

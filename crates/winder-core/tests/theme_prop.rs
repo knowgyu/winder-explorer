@@ -56,7 +56,7 @@ proptest! {
         accent_on_title_bar in any::<bool>(),
         system in proptest::option::of(system_colors()),
     ) {
-        let theme = ThemeInfo { accent, high_contrast, accent_on_title_bar };
+        let theme = ThemeInfo { dark: false, accent, high_contrast, accent_on_title_bar };
         let chosen = palette(&theme, system.as_ref());
         match system {
             Some(colors) if high_contrast => prop_assert_eq!(chosen, Palette::high_contrast(&colors)),

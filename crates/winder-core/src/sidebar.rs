@@ -23,6 +23,8 @@ pub struct SidebarSetting {
     pub hidden: bool,
     /// 활성 pane 따라가기.
     pub follow: bool,
+    /// 따라갈 때 열린 폴더까지 펼치기 (U14 FR-55, 기본 끔 = 이미 보이는 노드만 선택).
+    pub expand: bool,
     /// 고정 폴더 (파일 시스템 경로, 화면 순서).
     pub pins: Vec<String>,
 }
@@ -33,6 +35,7 @@ impl Default for SidebarSetting {
             width_dip: WIDTH_DEFAULT_DIP,
             hidden: false,
             follow: true,
+            expand: false,
             pins: Vec::new(),
         }
     }

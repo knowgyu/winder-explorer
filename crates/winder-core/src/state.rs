@@ -34,6 +34,9 @@
 mod columns;
 mod side;
 mod split;
+mod tabs;
+
+pub use tabs::{TAB_LIMIT, TabSnapshot, Tabs};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem;
@@ -602,6 +605,8 @@ pub struct WindowState {
     pub active: PaneId,
     /// 분할 레이아웃 (U5 C-02, BR-S-01).
     pub layout: LayoutModel,
+    /// 탭 (U15 FR-49 ~ 52). 활성 탭 = 위 `panes` · `active` · `layout`.
+    pub tabs: Tabs,
     /// 배너 (표시 순서).
     pub notices: Vec<(NoticeId, NoticeKind)>,
     /// 작업 세대 표.
@@ -734,6 +739,7 @@ impl WindowState {
             panes: vec![PaneModel::new(PaneId(0), start)],
             active: PaneId(0),
             layout: LayoutModel::default(),
+            tabs: Tabs::single(),
             notices: Vec::new(),
             tasks: TaskTable::new(),
             recycle: RecycleState::default(),
@@ -1061,6 +1067,18 @@ pub enum Command {
     },
     /// 보이는 pane 순환 (Ctrl+F6 · Ctrl+Shift+F6).
     CyclePane {
+        /// 이전 방향.
+        reverse: bool,
+    },
+    // ---------- U15 탭 ----------
+    /// 새 탭 (Ctrl+T, 활성 pane 위치 · 보기).
+    NewTab,
+    /// 탭 닫기 (`None` = 지금 탭, 마지막 탭 = 창 닫기).
+    CloseTab(Option<usize>),
+    /// 탭 고르기 (`usize::MAX` = 마지막 탭).
+    SelectTab(usize),
+    /// 다음 · 이전 탭 (Ctrl+Tab · Ctrl+Shift+Tab).
+    CycleTab {
         /// 이전 방향.
         reverse: bool,
     },
@@ -1471,6 +1489,14 @@ pub fn reduce(state: &mut WindowState, command: Command) -> Vec<Effect> {
         Command::ResetSplitter(splitter) => split::reset(state, splitter, &mut fx),
         Command::ActivatePane { pane, focus } => split::activate(state, pane, focus, &mut fx),
         Command::CyclePane { reverse } => split::cycle(state, reverse, &mut fx),
+        Command::NewTab => tabs::new_tab(state, &mut fx),
+        Command::CloseTab(index) => {
+            if tabs::close(state, index, &mut fx) {
+                close_requested(state, &mut fx);
+            }
+        }
+        Command::SelectTab(index) => tabs::select(state, index, &mut fx),
+        Command::CycleTab { reverse } => tabs::cycle(state, reverse, &mut fx),
         Command::OpenSettings => fx.push(Effect::ShowSettings),
         Command::SettingsSaved(settings) => settings_saved(state, *settings, &mut fx),
         Command::SettingsReloaded(settings) => {
@@ -1498,7 +1524,8 @@ pub fn reduce(state: &mut WindowState, command: Command) -> Vec<Effect> {
         Command::RestoreSession(file) => split::restore(state, &file, &mut fx),
         Command::Notify(text) => state.message(text),
     }
-    // U4: 모든 명령 뒤 감시 집합 · 미리보기 · 세부 정보 대상을 다시 계산 (바뀐 것만 효과).
+    // U11: 폴더 열 상한 (FR-45). U4: 모든 명령 뒤 감시 집합 · 미리보기 · 세부 정보 대상을 다시 계산 (바뀐 것만 효과).
+    columns::trim_all(state, &mut fx);
     columns::sync_watch(state, &mut fx);
     side::update(state, &mut fx);
     fx

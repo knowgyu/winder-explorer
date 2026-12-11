@@ -47,6 +47,7 @@ pub mod dragdrop;
 pub mod fileop;
 pub mod hotkey;
 pub mod keepalive;
+pub mod known;
 pub mod log;
 pub mod menu;
 pub mod metrics;

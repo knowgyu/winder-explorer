@@ -44,7 +44,7 @@ pub(super) fn set_layout(state: &mut WindowState, kind: LayoutKind, fx: &mut Vec
 }
 
 /// 숨김 (BR-S-09): 작업 취소 · 이동 대기 정리 · 칼럼뷰 열거 중지, 상태 (위치 · 기록 · 보기 · 필터 · 열 경로) 는 남김.
-fn park(state: &mut WindowState, index: usize, fx: &mut Vec<Effect>) {
+pub(super) fn park(state: &mut WindowState, index: usize, fx: &mut Vec<Effect>) {
     cancel_pane_task(state, index, fx);
     columns::stop(state, index, fx);
     let p = &mut state.panes[index];
@@ -56,7 +56,7 @@ fn park(state: &mut WindowState, index: usize, fx: &mut Vec<Effect>) {
 }
 
 /// 다시 보임 (BR-S-10): 화면 계층이 보존 위치 · 보기로 다시 만들고, 칼럼뷰는 열을 모두 다시 열거.
-fn revive(state: &mut WindowState, index: usize, fx: &mut Vec<Effect>) {
+pub(super) fn revive(state: &mut WindowState, index: usize, fx: &mut Vec<Effect>) {
     state.panes[index].residency = Residency::Live;
     fx.push(Effect::ShowPane(state.panes[index].id));
     if state.panes[index].column.is_some() {

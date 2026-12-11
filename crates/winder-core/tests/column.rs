@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 use common::{ColumnRig, FakeShell, RIG_PANE, child_of, column_invariants, column_item, place};
 use winder_core::column::{
     COLUMN_WIDTH_RANGE, Column, ColumnId, ColumnLoad, ColumnModel, ColumnMove, ColumnNav,
-    ColumnRef, DEFAULT_COLUMN_WIDTH, PREVIEW_WIDTH_RANGE, PreviewTarget, RESCAN_MIN, SelectMode,
-    TypeAhead, next_rescan_at, plan_navigation, preview_target, rename_prefix, type_ahead,
+    ColumnRef, DEFAULT_COLUMN_WIDTH, MAX_FOLDER_COLUMNS, PREVIEW_WIDTH_RANGE, PreviewTarget,
+    RESCAN_MIN, SelectMode, TypeAhead, next_rescan_at, plan_navigation, preview_target,
+    rename_prefix, type_ahead,
 };
 use winder_core::history::HistoryEntry;
 use winder_core::state::{Command, Effect};
@@ -957,4 +958,59 @@ fn a_change_for_the_previous_id_of_a_renumbered_folder_still_rescans() {
         folder: place(&t.sub, "Sub"),
     });
     assert_eq!(enumerated(&fx), [(Some(renumbered.clone()), Priority::Low)]);
+}
+
+/// FR-45 · AC-53-1 ~ 3 (U11): 폴더 열은 최대 4개. 더 깊이 들어가면 맨 왼쪽 열을 버리고 뿌리를 내리며, 활성 열 ·
+/// 위치 · 선택은 그대로. 첫 열에서 ← = 상위 열이 왼쪽에 다시 붙음.
+#[test]
+fn deep_columns_keep_at_most_four_folder_columns() {
+    let mut shell = FakeShell::default();
+    let top = shell.add(&ItemId::desktop(), &[0xA0], "PC", ItemKind::Folder);
+    let root = shell.add(&top, &[0xA1], "C:", ItemKind::Folder);
+    let mut chain = vec![root.clone()];
+    for n in 1..=5u8 {
+        let parent = chain.last().cloned().unwrap();
+        chain.push(shell.add(&parent, &[n], &format!("L{n}"), ItemKind::Folder));
+    }
+    let mut rig = ColumnRig::new(shell, place(&root, "C:"));
+    rig.settle();
+    for k in 0..5 {
+        rig.click(rig.model().active, &chain[k + 1]);
+        rig.settle();
+        rig.run(Command::ColumnMove {
+            pane: RIG_PANE,
+            mv: ColumnMove::Right,
+            extend: false,
+        });
+        rig.settle();
+        assert!(rig.model().columns.len() <= MAX_FOLDER_COLUMNS, "depth {k}");
+        assert_eq!(column_invariants(&rig.state), Ok(()));
+    }
+    // 마지막 = L5 활성, 열 = L2 L3 L4 L5, 뿌리 = L2.
+    let expect: Vec<Option<ItemId>> = chain[2..].iter().map(|id| Some(id.clone())).collect();
+    assert_eq!(rig.folder_ids(), expect);
+    assert_eq!(rig.model().active, 3);
+    assert!(rig.model().root.same_place(&place(&chain[2], "")));
+    assert!(
+        rig.state.panes[0]
+            .location
+            .same_place(&place(&chain[5], ""))
+    );
+    // 첫 열로 가서 ← = L1 이 왼쪽에 붙음 (활성 = 0 이므로 잘라내지 않음).
+    for _ in 0..3 {
+        rig.run(Command::ColumnMove {
+            pane: RIG_PANE,
+            mv: ColumnMove::Left,
+            extend: false,
+        });
+    }
+    assert_eq!(rig.model().active, 0);
+    rig.run(Command::ColumnMove {
+        pane: RIG_PANE,
+        mv: ColumnMove::Left,
+        extend: false,
+    });
+    assert!(rig.model().root.same_place(&place(&chain[1], "")));
+    assert_eq!(rig.model().columns[0].folder.item_id(), Some(&chain[1]));
+    assert_eq!(column_invariants(&rig.state), Ok(()));
 }

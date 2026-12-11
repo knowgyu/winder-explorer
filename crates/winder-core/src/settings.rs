@@ -11,6 +11,7 @@ use crate::keymap::{
 };
 use crate::layout::{LayoutKind, LayoutModel, Ratios};
 use crate::strings::{StrKey, text, text_with};
+use crate::theme::ThemeMode;
 use crate::toml_lite::{Doc, Table, Value, Writer};
 use crate::view::{ICON_EXTRA_LARGE, ICON_LARGE, ICON_MEDIUM, ICON_SMALL, ViewMode};
 
@@ -164,6 +165,8 @@ pub struct GeneralSetting {
     pub default_view: ViewMode,
     /// 설정 창 마지막 범주 (이름).
     pub settings_page: String,
+    /// 테마 (U13 FR-53).
+    pub theme: ThemeMode,
 }
 
 impl Default for GeneralSetting {
@@ -173,6 +176,7 @@ impl Default for GeneralSetting {
             restore: RestorePolicy::Ask,
             default_view: ViewMode::Details,
             settings_page: String::new(),
+            theme: ThemeMode::System,
         }
     }
 }
@@ -303,6 +307,15 @@ pub fn action_label(action: KeyAction) -> String {
         KeyAction::CyclePane { reverse: true } => plain(StrKey::ActionCyclePaneReverse),
         KeyAction::OpenSettings => plain(StrKey::Settings),
         KeyAction::ToggleSidebar => plain(StrKey::ActionToggleSidebar),
+        KeyAction::QuickJump => plain(StrKey::ActionQuickJump),
+        KeyAction::NewTab => plain(StrKey::ActionNewTab),
+        KeyAction::CloseTab => plain(StrKey::ActionCloseTab),
+        KeyAction::CycleTab { reverse: false } => plain(StrKey::ActionNextTab),
+        KeyAction::CycleTab { reverse: true } => plain(StrKey::ActionPrevTab),
+        KeyAction::SelectTab(n) => {
+            text_with(StrKey::ActionSelectTab, &[&(u16::from(n) + 1).to_string()])
+        }
+        KeyAction::LastTab => plain(StrKey::ActionLastTab),
     }
 }
 
@@ -369,6 +382,13 @@ pub fn action_name(action: KeyAction) -> String {
         KeyAction::CyclePane { reverse: true } => "cycle_pane_reverse".to_owned(),
         KeyAction::OpenSettings => "open_settings".to_owned(),
         KeyAction::ToggleSidebar => "toggle_sidebar".to_owned(),
+        KeyAction::QuickJump => "quick_jump".to_owned(),
+        KeyAction::NewTab => "new_tab".to_owned(),
+        KeyAction::CloseTab => "close_tab".to_owned(),
+        KeyAction::CycleTab { reverse: false } => "next_tab".to_owned(),
+        KeyAction::CycleTab { reverse: true } => "prev_tab".to_owned(),
+        KeyAction::SelectTab(n) => format!("tab_{}", u16::from(n) + 1),
+        KeyAction::LastTab => "last_tab".to_owned(),
     }
 }
 
@@ -715,11 +735,13 @@ impl Settings {
             .value(
                 "settings_page",
                 &Value::Str(self.general.settings_page.clone()),
-            );
+            )
+            .value("theme", &Value::Str(self.general.theme.name().to_owned()));
         w.table("sidebar")
             .value("width", &Value::Int(i64::from(self.sidebar.width_dip)))
             .value("hidden", &Value::Bool(self.sidebar.hidden))
             .value("follow", &Value::Bool(self.sidebar.follow))
+            .value("expand", &Value::Bool(self.sidebar.expand))
             .value(
                 "pins",
                 &Value::Array(
@@ -828,6 +850,11 @@ impl Settings {
         }) {
             s.general.settings_page = page;
         }
+        if let Some(theme) = r.optional("general", "theme", |v| {
+            v.as_str().and_then(ThemeMode::from_name)
+        }) {
+            s.general.theme = theme;
+        }
         if let Some(width) = r.optional("sidebar", "width", |v| {
             v.as_int().and_then(|w| i32::try_from(w).ok())
         }) {
@@ -838,6 +865,9 @@ impl Settings {
         }
         if let Some(follow) = r.optional("sidebar", "follow", Value::as_bool) {
             s.sidebar.follow = follow;
+        }
+        if let Some(expand) = r.optional("sidebar", "expand", Value::as_bool) {
+            s.sidebar.expand = expand;
         }
         if let Some(pins) = r.optional("sidebar", "pins", |v| {
             v.as_array()?

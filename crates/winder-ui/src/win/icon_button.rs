@@ -126,6 +126,11 @@ fn with_icon_font<R>(dpi: u32, size_dip: i32, f: impl FnOnce(Option<&GdiFont>) -
     });
     f(font.as_deref())
 }
+/// 아이콘 글꼴 새로 만들기 (호출 측이 보관, U14 사이드바 고정 영역).
+pub(crate) fn icon_font(dpi: u32, size_dip: i32) -> Option<GdiFont> {
+    create_icon_font(dpi, size_dip)
+}
+
 fn create_icon_font(dpi: u32, size_dip: i32) -> Option<GdiFont> {
     for name in ICON_FONTS {
         let mut logfont = LOGFONTW {

@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use winder_core::error::{AppError, AppResult};
+use winder_core::jump::{JUMP_FILE, JumpIndex};
 use winder_core::session::{Owner, is_orphan, parse_session_file_name, session_file_name};
 use winder_core::settings::{LoadReport, SETTINGS_FILE, Settings};
 use windows::Win32::Foundation::{CloseHandle, FILETIME};
@@ -67,6 +68,13 @@ impl ConfigPaths {
     /// 세션 파일 경로.
     pub fn session_file(&self, name: &str) -> PathBuf {
         self.sessions_dir.join(name)
+    }
+
+    /// 빠른 이동 기록 파일 (세션 폴더의 상위, `%LOCALAPPDATA%\Winder\jump.tsv`, U12 FR-47).
+    pub fn jump_file(&self) -> PathBuf {
+        self.sessions_dir
+            .parent()
+            .map_or_else(|| self.sessions_dir.join(JUMP_FILE), |p| p.join(JUMP_FILE))
     }
 }
 
@@ -294,4 +302,20 @@ pub fn delete_session(paths: &ConfigPaths, name: &str) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => crate::log_warn!("세션 파일 삭제 실패 {name}: {error}"),
     }
+}
+
+// ---------- 빠른 이동 기록 (U12 FR-47) ----------
+
+/// 빠른 이동 기록 읽기 (없거나 못 읽으면 빈 기록, 작업 스레드).
+pub fn load_jump(paths: &ConfigPaths) -> JumpIndex {
+    fs::read_to_string(paths.jump_file())
+        .map(|text| JumpIndex::parse(&text))
+        .unwrap_or_default()
+}
+
+/// 빠른 이동 기록 저장 (작업 스레드): 파일의 기록 (다른 창이 쓴 것) 과 병합 후 원자 저장.
+pub fn save_jump(paths: &ConfigPaths, index: &JumpIndex, now: u64) -> AppResult<()> {
+    let mut merged = load_jump(paths);
+    merged.merge(index, now);
+    write_atomic(&paths.jump_file(), &merged.to_text())
 }

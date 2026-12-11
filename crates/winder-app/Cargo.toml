@@ -13,9 +13,9 @@ name = "winder"
 path = "src/main.rs"
 
 [dependencies]
-winder-core = { version = "0.2.1", path = "../winder-core" }
-winder-shell = { version = "0.2.1", path = "../winder-shell" }
-winder-ui = { version = "0.2.1", path = "../winder-ui" }
+winder-core = { version = "0.3.0", path = "../winder-core" }
+winder-shell = { version = "0.3.0", path = "../winder-shell" }
+winder-ui = { version = "0.3.0", path = "../winder-ui" }
 
 [lints]
 workspace = true

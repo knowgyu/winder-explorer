@@ -18,8 +18,8 @@ use super::{
 };
 use crate::column::{
     COLUMN_WIDTH_RANGE, Column, ColumnId, ColumnModel, ColumnMove, ColumnNav, ColumnRef,
-    ColumnSelection, GraphicsStatus, PREVIEW_WIDTH_RANGE, TypeAhead, column_watch_set,
-    plan_navigation, rename_prefix, type_ahead,
+    ColumnSelection, GraphicsStatus, MAX_FOLDER_COLUMNS, PREVIEW_WIDTH_RANGE, TypeAhead,
+    column_watch_set, plan_navigation, rename_prefix, type_ahead,
 };
 use crate::filter::filter_items;
 use crate::sort::sort_items;
@@ -1232,5 +1232,32 @@ pub(super) fn sync_watch(state: &mut WindowState, fx: &mut Vec<Effect>) {
     if !same {
         state.aux.watch_set.clone_from(&set);
         fx.push(Effect::WatchFolders(set));
+    }
+}
+
+/// 폴더 열 상한 (FR-45, U11): 열이 [`MAX_FOLDER_COLUMNS`] 를 넘으면 맨 왼쪽 열부터 버리고 뿌리를 그 다음 열로
+/// 내린다. 활성 열과 그 오른쪽은 버리지 않는다 (위로 이동으로 왼쪽에 열이 붙은 경우 = 그대로 둠). pane 위치 ·
+/// 기록 · 선택은 바뀌지 않는다 (위치 = 활성 열 폴더). `reduce` 끝에서 한 번 부른다 (열 번호가 도중에 밀리지 않게).
+pub(super) fn trim_all(state: &mut WindowState, fx: &mut Vec<Effect>) {
+    for index in 0..state.panes.len() {
+        let pane = state.panes[index].id;
+        let Some(model) = state.panes[index].column.as_mut() else {
+            continue;
+        };
+        let excess = model
+            .columns
+            .len()
+            .saturating_sub(MAX_FOLDER_COLUMNS)
+            .min(model.active);
+        if excess == 0 {
+            continue;
+        }
+        let dropped: Vec<ColumnId> = model.columns.drain(..excess).map(|c| c.id).collect();
+        model.active -= excess;
+        model.root = model.columns[0].folder.clone();
+        for id in dropped {
+            cancel(state, TaskKey::Column(pane, id), fx);
+            state.aux.rescans.remove(&(pane, id));
+        }
     }
 }

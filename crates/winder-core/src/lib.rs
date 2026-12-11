@@ -16,6 +16,7 @@ pub mod fileop;
 pub mod filter;
 pub mod history;
 pub mod hotkey;
+pub mod jump;
 pub mod keymap;
 pub mod layout;
 pub mod log;

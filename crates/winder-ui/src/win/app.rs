@@ -34,18 +34,15 @@ use winder_core::view::{
 };
 use winder_core::watch::{ChangeEvent, LocationChange, is_recycle_bin_path, location_change};
 use winder_shell::boundary::{self, guard};
-use winder_shell::com::ComApartment;
 use winder_shell::display::{self, DisplayToggle};
 use winder_shell::hotkey::LaunchHotkey;
 use winder_shell::keepalive;
 use winder_shell::log::{self, LogLevel};
 use winder_shell::metrics;
 use winder_shell::pidl::Pidl;
-use winder_shell::shell_tasks::{self, ShellTaskHandler};
+use winder_shell::shell_tasks::ShellTaskHandler;
 use winder_shell::system;
-use winder_shell::task::{
-    CancelToken, TaskContext, TaskEvent, TaskEventSink, TaskHandler, TaskRunner, TaskRunnerConfig,
-};
+use winder_shell::task::{TaskEvent, TaskEventSink, TaskHandler, TaskRunner, TaskRunnerConfig};
 use winder_shell::{log_debug, log_error, log_info, log_warn};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmFlush;
@@ -95,7 +92,7 @@ use super::search_box::{self, SearchBox, SearchView};
 use super::status;
 use super::theme;
 use super::toolbar::{self, Toolbar};
-use super::tree::{NavTree, QUICK_ACCESS};
+use super::tree::NavTree;
 use super::watcher::{LocationWatcher, WM_APP_COLUMN_CHANGE, WM_APP_SHELL_CHANGE};
 use super::{
     BrowserEvent, GdiFont, Painter, Sender, SolidBrush, UiEvent, WM_APP_AFTER_FIRST_FRAME,
@@ -152,7 +149,9 @@ pub(crate) mod split_ui;
 // U6 설정 · 세션 화면 연결 (LC-59 ~ 61).
 pub(crate) mod session_ui;
 // U9 사이드바 (FR-36 ~ 39): 너비 끌기 · 숨기기 · 고정.
+pub(crate) mod jump_ui;
 pub(crate) mod sidebar_ui;
+pub(crate) mod tabs_ui;
 use super::preview_host::{self, PreviewHost};
 use crate::ids::{
     IDC_SHOW_MENU_DETAILS_PANE, IDC_SHOW_MENU_PREVIEW_PANE, IDC_VIEW_MENU_COLUMN,
@@ -441,6 +440,8 @@ struct PaneUi {
 
 /// 색 · 글꼴 · DPI.
 struct Look {
+    /// 테마 선택 (U13, 설정이 바뀌었는지 비교).
+    mode: winder_core::theme::ThemeMode,
     theme: ThemeInfo,
     palette: Palette,
     palette_override: Option<Palette>,
@@ -568,6 +569,11 @@ impl Inner {
         look.palette_override.unwrap_or(look.palette)
     }
 
+    /// 지금 테마 판정 값 (U16 설정 창이 같은 테마를 쓰게).
+    pub(crate) fn theme_info(&self) -> winder_core::theme::ThemeInfo {
+        self.look.borrow().theme
+    }
+
     /// 주 창 DPI.
     pub(crate) fn dpi(&self) -> u32 {
         self.look.borrow().dpi
@@ -684,6 +690,12 @@ fn register_classes() -> AppResult<()> {
     register_class(CLASS_NOTICE_BANNER, Some(banner::banner_proc), redraw)?;
     register_class(CLASS_STATUS_BAR, Some(status::status_proc), redraw)?;
     register_class(CLASS_PANE_STATUS, Some(status::strip_proc), redraw)?;
+    register_class(
+        super::sidebar_top::CLASS,
+        Some(super::sidebar_top::proc),
+        redraw,
+    )?;
+    register_class(tabs_ui::CLASS, Some(tabs_ui::proc), redraw)?;
     register_input_classes()?;
     super::register_u4_classes()
 }
@@ -736,7 +748,8 @@ fn create_inner(config: MainWindowConfig) -> AppResult<Rc<Inner>> {
     register_classes().map_err(window_error)?;
     check_dpi_awareness();
     let sender = Sender::new();
-    let theme_info = theme::current_theme();
+    let theme_info = theme::current_theme(settings.general.theme);
+    theme::apply_app_mode(theme_info.dark);
     let palette = theme::palette_for(&theme_info);
     let hwnd = create_window(
         CLASS_MAIN_WINDOW,
@@ -757,6 +770,7 @@ fn create_inner(config: MainWindowConfig) -> AppResult<Rc<Inner>> {
         sender: sender.clone(),
         state: RefCell::new(state),
         look: RefCell::new(Look {
+            mode: settings.general.theme,
             theme: theme_info,
             palette,
             palette_override: None,
@@ -920,7 +934,13 @@ fn create_inner(config: MainWindowConfig) -> AppResult<Rc<Inner>> {
     let tree_rect = tree_rect(&inner);
     let tree = NavTree::create(hwnd, tree_rect, sender.clone(), tree_display(&inner))
         .map_err(|e| stage_error(StartupStage::TreeCreate, e))?;
+    theme::apply_control(tree.window(), inner.look.borrow().theme.dark);
+    theme::apply_tree_colors(tree.window(), &inner.palette());
     *inner.tree.borrow_mut() = Some(Rc::new(tree));
+    // U14 (FR-55): 사이드바 고정 영역 (트리 위).
+    sidebar_ui::create_top(&inner);
+    // U15 (FR-49): 탭 줄.
+    tabs_ui::create(&inner);
     {
         let mut progress = inner.startup.borrow_mut();
         progress
@@ -952,6 +972,7 @@ fn create_inner(config: MainWindowConfig) -> AppResult<Rc<Inner>> {
             save_allowed: save_settings,
         },
     );
+    jump_ui::startup(&inner);
     if let Some(path) = open_path {
         let pane = inner.active();
         sender.send(UiEvent::Command(Command::OpenPathRequested(pane, path)));
@@ -1010,6 +1031,10 @@ fn message_loop(inner: &Rc<Inner>) -> i32 {
 fn process(inner: &Inner, msg: &MSG) {
     // U6: 설정 창 대화 키 (Tab · Enter · Esc).
     if super::settings_dialog::pre_translate(msg) {
+        return;
+    }
+    // U12: 빠른 이동 창 ↑ ↓ Enter Esc.
+    if super::quick_jump::pre_translate(msg) {
         return;
     }
     let main = inner.hwnd.get();
@@ -1411,18 +1436,6 @@ fn after_first_frame(inner: &Inner) {
             }
         });
     }
-    let sender = inner.sender.clone();
-    spawn_helper("winder-tree-root", move || {
-        let result = (|| -> AppResult<Location> {
-            let _com = ComApartment::sta()?;
-            let cancel = CancelToken::new();
-            let emit = |_| {};
-            let ctx = TaskContext::new(&cancel, &emit);
-            shell_tasks::resolve_path(QUICK_ACCESS, None, &ctx)
-                .and_then(shell_tasks::ResolvedPath::into_folder)
-        })();
-        sender.send(UiEvent::TreeRoot(result));
-    });
     let hwnd = inner.hwnd.get();
     // SAFETY: 우리 주 창의 상태 표시줄 갱신 타이머.
     unsafe { SetTimer(Some(hwnd), TIMER_STATUS, STATUS_INTERVAL_MS, None) };
@@ -1763,8 +1776,14 @@ fn on_dpi_changed(inner: &Inner, dpi: u32, lparam: LPARAM) {
 
 /// 시스템 색 · 강조색 · 고대비 변경 (BR-F-61): 다시 판정해 팔레트를 바꾸고 `ThemeChanged`.
 fn refresh_theme(inner: &Inner, fonts: bool) {
-    let info = theme::current_theme();
+    let mode = inner.state.borrow().settings.general.theme;
+    let info = theme::current_theme(mode);
+    theme::apply_app_mode(info.dark);
     let palette = theme::palette_for(&info);
+    if let Some(tree) = inner.tree() {
+        theme::apply_control(tree.window(), info.dark);
+        theme::apply_tree_colors(tree.window(), &palette);
+    }
     let changed = {
         let mut look = inner.look.borrow_mut();
         let changed = look.palette != palette;
@@ -1798,6 +1817,21 @@ fn refresh_theme(inner: &Inner, fonts: bool) {
     dispatch(inner, Command::ThemeChanged(info));
     if changed || fonts {
         redraw_all(inner);
+    }
+}
+
+/// 설정의 테마 선택이 지금 그리는 테마와 다르면 다시 판정 (U13 FR-53, 즉시 적용).
+fn sync_theme(inner: &Inner) {
+    let mode = inner.state.borrow().settings.general.theme;
+    if inner.look.borrow().mode == mode {
+        return;
+    }
+    inner.look.borrow_mut().mode = mode;
+    if inner.look.borrow().theme.dark != theme::current_theme(mode).dark {
+        refresh_theme(inner, false);
+        if let Some(tree) = inner.tree() {
+            tree.tree_changed();
+        }
     }
 }
 
@@ -1969,17 +2003,15 @@ fn handle_event(inner: &Inner, event: UiEvent) {
             BrowserRole::Gone => {}
         },
         UiEvent::TreeSelection { user } => on_tree_selection(inner, user),
-        UiEvent::TreeRoot(result) => match result {
-            Ok(location) => {
-                if let Some(tree) = inner.tree()
-                    && let Err(error) = tree.insert_first_root(&location)
-                {
-                    log_debug!("트리 즐겨찾기 루트를 넣지 못했습니다: {error}");
-                }
-            }
-            Err(error) => log_debug!("즐겨찾기 위치를 찾지 못했습니다: {error}"),
-        },
-        UiEvent::PinRoots(pins, roots) => sidebar_ui::pins_resolved(inner, &pins, roots),
+        UiEvent::JumpData(data) => {
+            jump_ui::loaded(*data);
+            sidebar_ui::refresh_top(inner);
+        }
+        UiEvent::JumpChosen {
+            path,
+            exists,
+            new_tab,
+        } => jump_ui::chosen(inner, path, exists, new_tab),
         UiEvent::TreeExpanded => {
             if let Some(tree) = inner.tree() {
                 tree.tree_changed();
@@ -2654,7 +2686,9 @@ fn debug_status_text(inner: &Inner) -> String {
 // ---------- 배치 ----------
 
 fn layout_input(inner: &Inner) -> LayoutInput {
-    let client = client_rect(inner.hwnd.get());
+    let mut client = client_rect(inner.hwnd.get());
+    // U15: 맨 위 탭 줄 아래부터 배치.
+    client.top = (client.top + tabs_ui::height(inner.dpi())).min(client.bottom);
     let split = inner.state.borrow().layout;
     let panes = inner.panes.borrow();
     LayoutInput {
@@ -2702,6 +2736,15 @@ fn layout(inner: &Inner) {
     }
     let computed = computed_layout(inner);
     let dpi = inner.dpi();
+    {
+        let client = client_rect(inner.hwnd.get());
+        tabs_ui::place(Rect::new(
+            client.left,
+            client.top,
+            client.right,
+            client.top + tabs_ui::height(dpi),
+        ));
+    }
     if let Some(toolbar) = inner.toolbar.get() {
         toolbar.layout(computed.toolbar, dpi);
     }
@@ -2712,8 +2755,9 @@ fn layout(inner: &Inner) {
     }
     place(inner.status.get(), computed.status);
     set_visible(inner.status.get(), true);
+    let tree_area = sidebar_ui::place_top(inner, computed.tree, dpi);
     if let Some(tree) = inner.tree() {
-        tree.set_rect(computed.tree);
+        tree.set_rect(tree_area);
     }
     let placements: Vec<PanePlacement> = {
         let mut panes = inner.panes.borrow_mut();
@@ -2805,6 +2849,8 @@ fn teardown(inner: &Inner) {
     }
     // U6: 마지막 레이아웃 저장 · 세션 파일 정리 (정상 종료, BR-G-15 · 32).
     session_ui::shutdown(inner);
+    jump_ui::shutdown();
+    super::quick_jump::close();
     split_ui::teardown(inner);
     u4_teardown(inner);
     u3_teardown(inner);
@@ -3483,6 +3529,7 @@ fn run_key_action(inner: &Inner, action: winder_core::keymap::KeyAction, focus: 
         }
         KeyCommand::CycleFocus { reverse } => cycle_area(inner, focus, reverse),
         KeyCommand::ToggleSidebar => sidebar_ui::toggle(inner),
+        KeyCommand::QuickJump => jump_ui::open(inner),
         KeyCommand::PassThrough => return false,
     }
     true
