@@ -1,7 +1,8 @@
 //! 자동 업데이트 판단 시험 (U20, FR-63 ~ 66).
 
 use winder_core::update::{
-    CHECK_INTERVAL_SECS, Manifest, Pending, Version, check_due, is_newer, manifest_url,
+    CHECK_INTERVAL_SECS, Manifest, Pending, Version, check_due, is_newer, latest_release_api_url,
+    manifest_url, tag_from_release_json,
 };
 
 const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -49,7 +50,11 @@ fn manifest_round_trip_and_rejects_bad_values() {
         manifest.asset_url(),
         "https://github.com/knowgyu/winder-explorer/releases/download/v0.4.1/winder-v0.4.1-x64.exe"
     );
-    assert!(manifest_url().ends_with("/releases/latest/download/winder-update.txt"));
+    assert_eq!(
+        manifest_url(manifest.version),
+        "https://github.com/knowgyu/winder-explorer/releases/download/v0.4.1/winder-update.txt"
+    );
+    assert!(latest_release_api_url().starts_with("https://api.github.com/repos/"));
     for file in ["..\\evil.exe", "a/b.exe", "setup.msi", ".exe", ""] {
         let bad = format!("version=0.4.1\nfile={file}\nsha256={HASH}\n");
         assert_eq!(Manifest::parse(&bad), None, "{file}");
@@ -76,4 +81,12 @@ fn check_is_due_once_a_day() {
     assert!(!check_due(Some(100), 100 + CHECK_INTERVAL_SECS - 1));
     assert!(check_due(Some(100), 100 + CHECK_INTERVAL_SECS));
     assert!(check_due(Some(500), 100), "clock went back");
+}
+
+#[test]
+fn tag_is_read_from_the_release_json() {
+    let json = r#"{"url":"x","tag_name" : "v0.4.1","name":"Winder v0.4.1"}"#;
+    assert_eq!(tag_from_release_json(json), Version::parse("0.4.1"));
+    assert_eq!(tag_from_release_json(r#"{"tag_name":"nightly"}"#), None);
+    assert_eq!(tag_from_release_json("{}"), None);
 }

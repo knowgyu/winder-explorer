@@ -4,7 +4,7 @@
 - **Project Type**: Brownfield
 - **Cycle**: 5 (light: GitHub 설치 파일 + portable + 자동 업데이트, Store 는 나중). 이전 상태 = `aidlc-docs/aidlc-state-cycle1.md` (v0.1.0), `aidlc-state-cycle2.md` (v0.2.1), `aidlc-state-cycle3.md` (v0.3.2), `aidlc-state-cycle4.md` (v0.3.6)
 - **Start Date**: 2026-12-12T13:41:00Z
-- **Current Stage**: COMPLETED (5 사이클, v0.4.0 게시)
+- **Current Stage**: COMPLETED (5 사이클, v0.4.1 게시)
 
 ## Workspace State
 - **Existing Code**: Yes

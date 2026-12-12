@@ -18,3 +18,8 @@
 - 설치 파일: 조용한 설치 (파일 · 시작 메뉴 · 제거 항목) ✅, 실행 중 덮어쓰기 설치 (설치 폴더 프로세스만 종료) ✅, 조용한 제거 (파일 · 바로 가기 · 제거 항목 정리) ✅
 - 결함 수정: 첫 제거 시험에서 조용한 제거가 설정 · 세션 폴더를 지움 (MsgBox 가 억제되며 [예] 로 처리) → `UninstallSilent()` 면 지우지 않고 `SuppressibleMsgBox` 기본값 [아니요] 로 수정, 다시 시험해 보존 확인 ✅
 - `tools/check.ps1` 통과
+
+## v0.4.1 수정
+- v0.4.0 게시 뒤 확인: `releases/latest/download/winder-update.txt` 가 GitHub 캐시 때문에 Accept 헤더 없는 요청 (WinHTTP) 에 이전 Release (v0.3.6) 로 리디렉션되어 404
+- 수정: GitHub API (`/repos/.../releases/latest`) 로 최신 태그를 먼저 읽고 `releases/download/v<버전>/winder-update.txt` 를 직접 받음 (`tag_from_release_json`, 시험 추가)
+- 실제 통신 시험 `crates/winder-shell/tests/updater_net.rs` (기본 건너뜀, `--ignored` 로 실행): API → 정보 파일 → 실행 파일 받기 · 해시 확인 통과

@@ -14,7 +14,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use winder_core::error::{AppError, AppResult};
 use winder_core::update::{
-    MAX_EXE_BYTES, MAX_MANIFEST_BYTES, Manifest, Pending, check_due, is_newer, manifest_url,
+    MAX_EXE_BYTES, MAX_MANIFEST_BYTES, Manifest, Pending, check_due, is_newer,
+    latest_release_api_url, manifest_url, tag_from_release_json,
 };
 use windows::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
@@ -57,9 +58,20 @@ pub fn check_and_stage(current: &str) -> AppResult<Option<String>> {
     fs::create_dir_all(&dir).map_err(|e| AppError::io(format!("업데이트 폴더 만들기: {e}")))?;
     let _ = fs::write(dir.join(LAST_CHECK_FILE), now_secs().to_string());
     let base = source_base();
-    let url = base.as_deref().map_or_else(manifest_url, |b| {
-        format!("{b}/{}", winder_core::update::MANIFEST_NAME)
-    });
+    let url = match base.as_deref() {
+        Some(b) => format!("{b}/{}", winder_core::update::MANIFEST_NAME),
+        None => {
+            // `releases/latest/download/...` 는 캐시 때문에 이전 버전을 가리킬 수 있어 태그를 API 로 먼저 확인.
+            let json = http_get(&latest_release_api_url(), MAX_MANIFEST_BYTES * 64)?;
+            let Some(latest) = tag_from_release_json(&String::from_utf8_lossy(&json)) else {
+                return Err(AppError::io("최신 Release 태그를 읽지 못했습니다"));
+            };
+            if !is_newer(current, latest) {
+                return Ok(None);
+            }
+            manifest_url(latest)
+        }
+    };
     let text = String::from_utf8(http_get(&url, MAX_MANIFEST_BYTES)?)
         .map_err(|_| AppError::io("업데이트 정보가 UTF-8 이 아닙니다"))?;
     let Some(manifest) = Manifest::parse(&text) else {

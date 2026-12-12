@@ -113,9 +113,26 @@ impl Manifest {
     }
 }
 
-/// 업데이트 정보 받을 주소 (최신 Release 의 고정 이름 첨부).
-pub fn manifest_url() -> String {
-    format!("https://github.com/{REPO}/releases/latest/download/{MANIFEST_NAME}")
+/// 최신 Release 조회 주소 (GitHub API). `releases/latest/download/...` 는 캐시 때문에 이전 버전을 가리킬 수 있어
+/// 태그를 API 로 먼저 확인한다.
+pub fn latest_release_api_url() -> String {
+    format!("https://api.github.com/repos/{REPO}/releases/latest")
+}
+
+/// API 응답 JSON 에서 `"tag_name": "v0.4.1"` 를 찾아 버전으로 (형식이 다르면 `None`).
+pub fn tag_from_release_json(json: &str) -> Option<Version> {
+    let at = json.find("\"tag_name\"")? + "\"tag_name\"".len();
+    let rest = json[at..]
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start()
+        .strip_prefix('"')?;
+    Version::parse(&rest[..rest.find('"')?])
+}
+
+/// 해당 버전의 업데이트 정보 파일 주소.
+pub fn manifest_url(version: Version) -> String {
+    format!("https://github.com/{REPO}/releases/download/v{version}/{MANIFEST_NAME}")
 }
 
 /// `current` 보다 새 버전인지 (현재 버전을 읽지 못하면 `false`).

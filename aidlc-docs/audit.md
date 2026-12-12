@@ -2833,3 +2833,11 @@ Winder같은거 어때"
 **Context**: 5 사이클 Construction · Operations (위임 진행)
 
 ---
+
+## 5 사이클 - v0.4.0 게시 · v0.4.1 수정
+**Timestamp**: 2026-12-12T14:20:00Z
+**User Input**: (없음, 위임 진행 중)
+**AI Response**: "v0.4.0 게시 (설치 파일 · portable · winder-update.txt, 해시 일치, 실행 확인). 앱의 최신 확인 주소 (releases/latest/download) 가 GitHub 캐시로 v0.3.6 을 가리켜 404 → API 로 태그 확인 후 해당 버전 정보 파일을 받도록 수정, 실제 GitHub 통신 시험 통과. v0.4.1 게시 진행"
+**Context**: 5 사이클 Deployment (위임 진행)
+
+---
