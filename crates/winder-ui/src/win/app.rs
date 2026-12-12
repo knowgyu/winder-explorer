@@ -149,6 +149,7 @@ pub(crate) mod split_ui;
 // U6 설정 · 세션 화면 연결 (LC-59 ~ 61).
 pub(crate) mod session_ui;
 // U9 사이드바 (FR-36 ~ 39): 너비 끌기 · 숨기기 · 고정.
+mod caption;
 pub(crate) mod jump_ui;
 pub(crate) mod sidebar_ui;
 pub(crate) mod tabs_ui;
@@ -941,6 +942,8 @@ fn create_inner(config: MainWindowConfig) -> AppResult<Rc<Inner>> {
     sidebar_ui::create_top(&inner);
     // U15 (FR-49): 탭 줄.
     tabs_ui::create(&inner);
+    // U18: 기본 제목 표시줄 없애기 (탭 줄이 그 자리).
+    caption::apply(inner.hwnd.get());
     {
         let mut progress = inner.startup.borrow_mut();
         progress
@@ -1603,6 +1606,8 @@ fn main_message(inner: &Inner, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             layout(inner);
             LRESULT(0)
         }
+        u::WM_NCCALCSIZE => caption::calc_size(hwnd, wparam, lparam),
+        u::WM_NCHITTEST => caption::hit_test(hwnd, wparam, lparam, tabs_ui::height(inner.dpi())),
         WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {
             {

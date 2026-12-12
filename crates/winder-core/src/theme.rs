@@ -54,6 +54,11 @@ impl Rgb {
 /// Windows 기본 강조색 (강조색을 읽지 못할 때).
 pub const DEFAULT_ACCENT: Rgb = Rgb::new(0x00, 0x67, 0xC0);
 
+/// 제목 표시줄 닫기 단추 마우스 올림 바탕 · 글자 (Windows 11 캡션 단추와 같은 색, 테마 무관, U18).
+pub const CAPTION_CLOSE_HOVER: Rgb = Rgb::new(0xC4, 0x2B, 0x1C);
+/// 닫기 단추 마우스 올림 글자.
+pub const CAPTION_CLOSE_TEXT: Rgb = Rgb::new(0xFF, 0xFF, 0xFF);
+
 /// 테마 선택 (U13 FR-53, 설정 `[general] theme`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ThemeMode {

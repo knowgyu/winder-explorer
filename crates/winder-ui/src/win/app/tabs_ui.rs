@@ -3,6 +3,8 @@
 //! - 주 창 맨 위 띠 ([`HEIGHT_DIP`]): 탭 (제목 = 활성 pane 위치 이름) + 닫기 단추 + [+] 단추
 //! - 활성 탭 = 내용 영역 바탕색 + 위쪽 둥근 모서리, 나머지 = 띠 바탕 (마우스 올림 = 한 단계 밝게)
 //! - 클릭 = 탭 고르기, 닫기 단추 · 가운데 클릭 = 탭 닫기 (마지막 탭 = 창 닫기), [+] = 새 탭
+//! - U18: 기본 제목 표시줄 자리 (탐색기처럼). 오른쪽 끝 = 최소화 · 최대화 (복원) · 닫기 단추, 탭과 단추 사이 빈 곳 =
+//!   창 끌어 옮기기 (`caption`, 이 띠는 빈 곳에서 `HTTRANSPARENT` 로 주 창에 넘김)
 //! - 탭 상태 = core `WindowState.tabs` (전환 · 숨김 · 다시 보임은 core 명령), 여기서는 그리기 · 입력만
 
 use std::cell::RefCell;
@@ -24,11 +26,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::{Inner, dispatch};
 use crate::geometry::{Rect, scale};
 use crate::win::{GdiFont, Painter, SolidBrush, default_proc, fill, text as draw_text};
+use windows::Win32::UI::WindowsAndMessaging as u;
 
 /// 클래스 이름.
 pub(crate) const CLASS: &str = "Winder.TabStrip";
 /// 띠 높이 (DIP).
-pub(crate) const HEIGHT_DIP: i32 = 36;
+pub(crate) const HEIGHT_DIP: i32 = 40;
+/// 캡션 단추 (최소화 · 최대화 · 닫기) 너비 (DIP, Windows 11 과 같음).
+const CAPTION_DIP: i32 = 46;
+/// 탭 뒤에 늘 남기는 끌기 자리 (DIP).
+const DRAG_DIP: i32 = 48;
+const GLYPH_MINIMIZE: char = '\u{E921}';
+const GLYPH_MAXIMIZE: char = '\u{E922}';
+const GLYPH_RESTORE: char = '\u{E923}';
+const GLYPH_EXIT: char = '\u{E8BB}';
 const TAB_MAX_DIP: i32 = 220;
 const TAB_MIN_DIP: i32 = 48;
 const PLUS_DIP: i32 = 36;
@@ -43,6 +54,10 @@ enum Hit {
     Tab(usize),
     Close(usize),
     Plus,
+    /// 캡션 단추.
+    Minimize,
+    Maximize,
+    Exit,
 }
 
 #[derive(Default)]
@@ -78,6 +93,17 @@ pub(crate) fn create(inner: &Inner) {
     sync(inner);
 }
 
+/// 캡션 단추 사각형 (최소화, 최대화, 닫기).
+fn caption_rects(client: Rect, dpi: u32) -> [Rect; 3] {
+    let w = scale(CAPTION_DIP, dpi);
+    let r = client.right;
+    [
+        Rect::new(r - 3 * w, client.top, r - 2 * w, client.bottom),
+        Rect::new(r - 2 * w, client.top, r - w, client.bottom),
+        Rect::new(r - w, client.top, r, client.bottom),
+    ]
+}
+
 /// 띠 높이 (px, 띠가 없으면 0).
 pub(crate) fn height(dpi: u32) -> i32 {
     if STRIP.with(|s| s.borrow().hwnd.is_some()) {
@@ -91,6 +117,9 @@ pub(crate) fn height(dpi: u32) -> i32 {
 pub(crate) fn place(rect: Rect) {
     if let Some(hwnd) = STRIP.with(|s| s.borrow().hwnd) {
         crate::win::place(hwnd, rect);
+        // 최대화 · 복원 단추 모양이 바뀔 수 있음.
+        // SAFETY: 우리 띠 다시 그림.
+        let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
     }
 }
 
@@ -147,7 +176,8 @@ fn tab_rects(s: &Strip, hdc: Option<HDC>, client: Rect) -> (Vec<Rect>, Rect) {
             (w + extra).clamp(min_w, max_w)
         })
         .collect();
-    let room = (client.right - client.left - pad - plus_w - pad).max(0);
+    let reserved = 3 * scale(CAPTION_DIP, dpi) + scale(DRAG_DIP, dpi);
+    let room = (client.right - client.left - pad - plus_w - pad - reserved).max(0);
     let total: i32 = wanted.iter().sum();
     let widths: Vec<i32> = if total > room && !wanted.is_empty() {
         let each = (room / wanted.len() as i32).max(min_w);
@@ -155,7 +185,7 @@ fn tab_rects(s: &Strip, hdc: Option<HDC>, client: Rect) -> (Vec<Rect>, Rect) {
     } else {
         wanted
     };
-    let top = client.top + scale(6, dpi);
+    let top = client.top + scale(8, dpi);
     let mut x = client.left + pad;
     let rects = widths
         .iter()
@@ -221,6 +251,16 @@ fn hit_test(hwnd: HWND, x: i32, y: i32) -> Option<Hit> {
         let (tabs, plus) = tab_rects(&s, Some(hdc), client);
         // SAFETY: 위에서 받은 DC 반환.
         unsafe { windows::Win32::Graphics::Gdi::ReleaseDC(Some(hwnd), hdc) };
+        let [min, max, exit] = caption_rects(client, s.dpi);
+        for (rect, hit) in [
+            (min, Hit::Minimize),
+            (max, Hit::Maximize),
+            (exit, Hit::Exit),
+        ] {
+            if rect.contains(x, y) {
+                return Some(hit);
+            }
+        }
         if plus.contains(x, y) {
             return Some(Hit::Plus);
         }
@@ -320,18 +360,92 @@ fn paint(hwnd: HWND) {
             s.icons.as_ref(),
             windows::Win32::Graphics::Gdi::DT_CENTER,
         );
+        let zoomed = super::current().is_some_and(|i| super::caption::is_zoomed(i.hwnd.get()));
+        let [min, max, exit] = caption_rects(client, s.dpi);
+        let buttons = [
+            (min, Hit::Minimize, GLYPH_MINIMIZE),
+            (
+                max,
+                Hit::Maximize,
+                if zoomed {
+                    GLYPH_RESTORE
+                } else {
+                    GLYPH_MAXIMIZE
+                },
+            ),
+            (exit, Hit::Exit, GLYPH_EXIT),
+        ];
+        for (rect, hit, glyph) in buttons {
+            let over = s.hover == Some(hit);
+            let mut color = palette.text;
+            if over && hit == Hit::Exit {
+                fill(hdc, rect, winder_core::theme::CAPTION_CLOSE_HOVER);
+                color = winder_core::theme::CAPTION_CLOSE_TEXT;
+            } else if over {
+                fill(hdc, rect, palette.hover);
+            }
+            crate::win::text_with(
+                hdc,
+                &glyph.to_string(),
+                rect,
+                color,
+                s.icons.as_ref(),
+                windows::Win32::Graphics::Gdi::DT_CENTER,
+            );
+        }
     });
+}
+
+/// 탭 줄 위 판정: 탭 · 단추 위 = 띠가 받음, 빈 곳 · 위 가장자리 = 주 창으로 넘김 (끌기 · 크기 조절).
+fn nc_hit_test(hwnd: HWND, lparam: LPARAM) -> LRESULT {
+    let mut point = windows::Win32::Foundation::POINT {
+        x: (lparam.0 & 0xFFFF) as i16 as i32,
+        y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+    };
+    // SAFETY: 우리 띠 기준 좌표로 바꾼다.
+    let _ = unsafe { windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut point) };
+    let parent = super::current().map(|i| i.hwnd.get());
+    let on_edge = parent
+        .is_some_and(|p| !super::caption::is_zoomed(p) && point.y < super::caption::frame_y(p));
+    if !on_edge && hit_test(hwnd, point.x, point.y).is_some() {
+        LRESULT(windows::Win32::UI::WindowsAndMessaging::HTCLIENT as isize)
+    } else {
+        // HTTRANSPARENT (-1): 같은 스레드의 아래 창 (주 창) 이 판정.
+        LRESULT(-1)
+    }
 }
 
 fn act(hit: Hit, middle: bool) {
     let Some(inner) = super::current() else {
         return;
     };
+    let system = match hit {
+        Hit::Minimize => Some(u::SC_MINIMIZE),
+        Hit::Maximize if super::caption::is_zoomed(inner.hwnd.get()) => Some(u::SC_RESTORE),
+        Hit::Maximize => Some(u::SC_MAXIMIZE),
+        Hit::Exit => Some(u::SC_CLOSE),
+        _ => None,
+    };
+    if let Some(command) = system {
+        if !middle {
+            // SAFETY: 우리 주 창에 창 명령 (최소화 · 최대화 · 복원 · 닫기) 을 보낸다.
+            let _ = unsafe {
+                u::PostMessageW(
+                    Some(inner.hwnd.get()),
+                    u::WM_SYSCOMMAND,
+                    WPARAM(command as usize),
+                    LPARAM(0),
+                )
+            };
+        }
+        return;
+    }
     let command = match (hit, middle) {
         (Hit::Plus, false) => Command::NewTab,
         (Hit::Tab(i) | Hit::Close(i), true) | (Hit::Close(i), false) => Command::CloseTab(Some(i)),
         (Hit::Tab(i), false) => Command::SelectTab(i),
         (Hit::Plus, true) => return,
+        (Hit::Minimize | Hit::Maximize | Hit::Exit, _) => return,
     };
     dispatch(&inner, command);
 }
@@ -351,6 +465,7 @@ pub(crate) unsafe extern "system" fn proc(
             LRESULT(0)
         }
         WM_ERASEBKGND => LRESULT(1),
+        u::WM_NCHITTEST => nc_hit_test(hwnd, lparam),
         WM_MOUSEMOVE => {
             let hit = hit_test(hwnd, x, y);
             let (changed, track) = STRIP.with(|s| {
