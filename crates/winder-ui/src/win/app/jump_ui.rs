@@ -126,9 +126,39 @@ pub(crate) fn refresh_pins(inner: &Inner) {
     }
 }
 
-/// 빠른 액세스에 고정 · 해제한 뒤 다시 읽는다 (FR-58).
+/// 탐색기에서 바꾼 고정을 바로 반영: 빠른 액세스 고정 파일이 바뀌면 다시 읽는다 (창 활성화 없이).
+pub(crate) fn watch_pins(inner: &Inner) {
+    let sender = inner.sender.clone();
+    let started = winder_shell::quick_access::watch_pins(move || {
+        sender.send(UiEvent::PinnedFolders(read_pins()));
+    });
+    if let Err(error) = started {
+        log_warn!(
+            "빠른 액세스 변경 감시를 시작하지 못했습니다: {}",
+            error.summary()
+        );
+    }
+}
+
+/// 빠른 액세스에 고정 · 해제한 뒤 다시 읽는다 (FR-58). 화면은 결과를 기다리지 않고 바로 바꾼다.
 pub(crate) fn set_quick_access_pin(inner: &Inner, path: String, pin: bool) {
-    JUMP.with(|j| j.borrow_mut().pins_loading = true);
+    JUMP.with(|j| {
+        let mut j = j.borrow_mut();
+        j.pins_loading = true;
+        if let Some(list) = j.pinned.as_mut() {
+            if pin {
+                if !list
+                    .iter()
+                    .any(|(p, _)| winder_core::jump::same_path(p, &path))
+                {
+                    let name = winder_core::jump::leaf_name(&path).to_owned();
+                    list.push((path.clone(), name));
+                }
+            } else {
+                list.retain(|(p, _)| !winder_core::jump::same_path(p, &path));
+            }
+        }
+    });
     let sender = inner.sender.clone();
     spawn_helper("winder-pins-set", move || {
         if let Err(error) = winder_shell::quick_access::set_pinned(&path, pin) {

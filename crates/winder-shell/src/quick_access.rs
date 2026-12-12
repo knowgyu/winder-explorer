@@ -85,6 +85,65 @@ pub fn set_pinned(path: &str, pin: bool) -> AppResult<()> {
     }
 }
 
+/// 빠른 액세스 고정 정보 파일 (탐색기가 고정 · 해제 때 고쳐 씀, 2026-12-12 실측).
+const PINS_FILE: &str = "f01b4d95cf55d32a.automaticDestinations-ms";
+
+/// 고정 정보 파일이 바뀔 때마다 `on_change` 를 부르는 감시 스레드를 시작한다 (탐색기에서 바꾼 고정을 바로
+/// 반영). 감시를 시작하지 못하면 오류 (화면 계층은 창 활성화 때 다시 읽기로 대신한다).
+pub fn watch_pins(on_change: impl Fn() + Send + 'static) -> AppResult<()> {
+    use windows::Win32::Foundation::WAIT_OBJECT_0;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_NOTIFY_CHANGE_LAST_WRITE, FindCloseChangeNotification, FindFirstChangeNotificationW,
+        FindNextChangeNotification,
+    };
+    use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+
+    let appdata = std::env::var_os("APPDATA")
+        .ok_or_else(|| winder_core::error::AppError::not_found("APPDATA"))?;
+    let dir =
+        std::path::PathBuf::from(appdata).join(r"Microsoft\Windows\Recent\AutomaticDestinations");
+    let file = dir.join(PINS_FILE);
+    // SAFETY: 경로 문자열은 호출 동안 유효, 하위 폴더 감시 안 함.
+    let handle = unsafe {
+        FindFirstChangeNotificationW(
+            &HSTRING::from(dir.as_os_str()),
+            false,
+            FILE_NOTIFY_CHANGE_LAST_WRITE,
+        )
+    }
+    .or_shell("빠른 액세스 변경 감시 시작")?;
+    // 핸들 값만 감시 스레드로 넘긴다 (이후 그 스레드만 씀).
+    let raw = handle.0 as isize;
+    let modified = move || std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+    std::thread::Builder::new()
+        .name("winder-pins-watch".to_owned())
+        .spawn(move || {
+            let handle = windows::Win32::Foundation::HANDLE(raw as *mut core::ffi::c_void);
+            let mut last = modified();
+            loop {
+                // SAFETY: 위에서 연 변경 알림 핸들 (이 스레드만 씀).
+                if unsafe { WaitForSingleObject(handle, INFINITE) } != WAIT_OBJECT_0 {
+                    break;
+                }
+                // 탐색기가 파일을 여러 번 나눠 쓰므로 잠시 모았다가 한 번만 알린다.
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                let now = modified();
+                if now != last {
+                    last = now;
+                    on_change();
+                }
+                // SAFETY: 같은 핸들로 다음 알림 대기.
+                if unsafe { FindNextChangeNotification(handle) }.is_err() {
+                    break;
+                }
+            }
+            // SAFETY: 위에서 연 핸들 해제 (1회).
+            let _ = unsafe { FindCloseChangeNotification(handle) };
+        })
+        .map_err(|e| winder_core::error::AppError::io(e.to_string()))?;
+    Ok(())
+}
+
 /// 빠른 액세스 목록 항목 전체.
 fn items() -> AppResult<Vec<IShellItem>> {
     // SAFETY: 정적 이름 문자열, 바인드 문맥 없음.

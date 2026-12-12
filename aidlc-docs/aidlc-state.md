@@ -4,7 +4,7 @@
 - **Project Type**: Brownfield
 - **Cycle**: 4 (light: 사이드바 고정 영역 = 탐색기 빠른 액세스 고정 목록과 동기화). 이전 상태 = `aidlc-docs/aidlc-state-cycle1.md` (v0.1.0), `aidlc-state-cycle2.md` (v0.2.1), `aidlc-state-cycle3.md` (v0.3.2)
 - **Start Date**: 2026-12-12T10:15:24Z
-- **Current Stage**: OPERATIONS - Deployment Pipeline (v0.3.3)
+- **Current Stage**: COMPLETED (4 사이클, v0.3.3 게시)
 
 ## Workspace State
 - **Existing Code**: Yes
@@ -42,4 +42,4 @@
 - [x] Build and Test - COMPLETED (check.ps1 · 왕복 · 화면 캡처)
 
 ### OPERATIONS PHASE
-- [ ] Deployment Pipeline (기존 release.yml · publish-public.ps1, v0.3.3)
+- [x] Deployment Pipeline - COMPLETED (v0.3.3 게시, Latest)

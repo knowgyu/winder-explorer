@@ -95,6 +95,8 @@ pub(crate) fn toggle_pin(inner: &Inner, path: Option<String>) {
     });
     if quick {
         super::jump_ui::set_quick_access_pin(inner, path, !pinned);
+        refresh_top(inner);
+        super::render(inner);
     }
 }
 

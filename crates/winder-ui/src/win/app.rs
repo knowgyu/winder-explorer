@@ -973,6 +973,7 @@ fn create_inner(config: MainWindowConfig) -> AppResult<Rc<Inner>> {
         },
     );
     jump_ui::startup(&inner);
+    jump_ui::watch_pins(&inner);
     if let Some(path) = open_path {
         let pane = inner.active();
         sender.send(UiEvent::Command(Command::OpenPathRequested(pane, path)));

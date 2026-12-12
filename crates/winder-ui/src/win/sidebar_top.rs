@@ -3,7 +3,8 @@
 //!
 //! - 줄 = 아이콘 글자 (Segoe Fluent Icons) + 이름, 고정 폴더는 오른쪽에 핀 표시
 //! - 마우스 올림 = 둥근 바탕, 현재 활성 pane 위치 = 선택 바탕 + 왼쪽 강조 막대
-//! - 클릭 = 활성 pane 을 그 폴더로, 고정 폴더 우클릭 = [고정 해제] 메뉴
+//! - 클릭 = 활성 pane 을 그 폴더로, 고정 폴더의 핀 클릭 = 바로 고정 해제 (마우스를 올리면 해제 모양),
+//!   고정 폴더 우클릭 = [고정 해제] 메뉴
 //! - 경로 · 이름은 화면 계층이 넘긴다 (알려진 폴더 = 작업 스레드가 읽은 목록, `jump_ui`)
 
 use std::cell::RefCell;
@@ -36,6 +37,10 @@ const PAD_DIP: i32 = 6;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 /// 핀 아이콘 글자.
 const PIN: char = '\u{E718}';
+/// 핀 위에 마우스를 올렸을 때 (고정 해제) 아이콘 글자.
+const UNPIN: char = '\u{E77A}';
+/// 핀 칸 너비 (DIP).
+const PIN_DIP: i32 = 28;
 
 /// 줄 1개.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +68,8 @@ struct State {
     rows: Vec<Row>,
     current: Option<String>,
     hover: Option<usize>,
+    /// 마우스가 고정 줄의 핀 칸 위.
+    hover_pin: bool,
     tracking: bool,
     palette: Option<Palette>,
     dpi: u32,
@@ -148,6 +155,20 @@ fn row_at(y: i32) -> Option<usize> {
     })
 }
 
+/// 핀 칸 왼쪽 (px, 줄 안 오른쪽 끝).
+fn pin_left(client: Rect, dpi: u32) -> i32 {
+    client.right - scale(4, dpi) - scale(PIN_DIP, dpi)
+}
+
+/// (x, 줄) 이 고정 줄의 핀 칸 위인지.
+fn on_pin(hwnd: HWND, x: i32, row: Option<usize>) -> bool {
+    let client = super::client_rect(hwnd);
+    STATE.with(|s| {
+        let s = s.borrow();
+        row.and_then(|n| s.rows.get(n)).is_some_and(|r| r.pinned) && x >= pin_left(client, s.dpi)
+    })
+}
+
 fn round_fill(
     hdc: windows::Win32::Graphics::Gdi::HDC,
     rect: Rect,
@@ -215,7 +236,11 @@ fn paint(hwnd: HWND) {
                 s.icons.as_ref(),
             );
             let text_left = icon_left + icon_w + scale(10, s.dpi);
-            let pin_w = if item.pinned { scale(24, s.dpi) } else { 0 };
+            let pin_w = if item.pinned {
+                scale(PIN_DIP, s.dpi)
+            } else {
+                0
+            };
             draw_text(
                 hdc,
                 &item.name,
@@ -224,11 +249,20 @@ fn paint(hwnd: HWND) {
                 s.font.as_ref(),
             );
             if item.pinned {
+                let cell = Rect::new(pin_left(client, s.dpi), y + 1, line.right, y + row - 1);
+                let over = s.hover == Some(n) && s.hover_pin;
+                if over {
+                    round_fill(hdc, cell, scale(6, s.dpi), palette.hover);
+                }
                 draw_text(
                     hdc,
-                    &PIN.to_string(),
-                    Rect::new(line.right - pin_w, y, line.right, y + row),
-                    palette.secondary_text,
+                    &if over { UNPIN } else { PIN }.to_string(),
+                    cell,
+                    if over {
+                        palette.text
+                    } else {
+                        palette.secondary_text
+                    },
                     s.icons.as_ref(),
                 );
             }
@@ -290,6 +324,7 @@ pub(crate) unsafe extern "system" fn proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    let x = (lparam.0 & 0xFFFF) as i16 as i32;
     let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
     match msg {
         WM_PAINT => {
@@ -299,10 +334,12 @@ pub(crate) unsafe extern "system" fn proc(
         WM_ERASEBKGND => LRESULT(1),
         WM_MOUSEMOVE => {
             let row = row_at(y);
+            let pin = on_pin(hwnd, x, row);
             let (changed, track) = STATE.with(|s| {
                 let mut s = s.borrow_mut();
-                let changed = s.hover != row;
+                let changed = s.hover != row || s.hover_pin != pin;
                 s.hover = row;
+                s.hover_pin = pin;
                 let track = !s.tracking;
                 s.tracking = true;
                 (changed, track)
@@ -327,6 +364,7 @@ pub(crate) unsafe extern "system" fn proc(
             STATE.with(|s| {
                 let mut s = s.borrow_mut();
                 s.hover = None;
+                s.hover_pin = false;
                 s.tracking = false;
             });
             // SAFETY: 우리 창 다시 그림.
@@ -334,10 +372,15 @@ pub(crate) unsafe extern "system" fn proc(
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            let path = row_at(y)
-                .and_then(|n| STATE.with(|s| s.borrow().rows.get(n).map(|r| r.path.clone())));
+            let row = row_at(y);
+            let path =
+                row.and_then(|n| STATE.with(|s| s.borrow().rows.get(n).map(|r| r.path.clone())));
             if let Some(path) = path {
-                act(Action::Open(path));
+                act(if on_pin(hwnd, x, row) {
+                    Action::Unpin(path)
+                } else {
+                    Action::Open(path)
+                });
             }
             LRESULT(0)
         }

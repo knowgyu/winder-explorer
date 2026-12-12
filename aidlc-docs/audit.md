@@ -2671,3 +2671,51 @@ Winder같은거 어때"
 **Context**: CONSTRUCTION Code Generation · Build and Test → OPERATIONS Deployment
 
 ---
+
+## U17 시험 파일 복구
+**Timestamp**: 2026-12-12T10:15:24Z
+**User Input**: (hook 기록 2026-12-12T10:15:24Z)
+**AI Response**: "새 시험을 기존 crates/winder-shell/tests/quick_access.rs (이슈 #1 칼럼뷰 회귀 시험) 위에 덮어쓴 실수 발견 → 기존 파일 복구, 새 시험은 quick_access_pins.rs 로 분리. 두 파일 시험 통과. exe 코드 변경 없음 (v0.3.3 Release 바이너리 영향 없음)"
+**Context**: Build and Test 보정
+
+---
+
+## 4 사이클 Deployment - v0.3.3 게시
+**Timestamp**: 2026-12-12T10:15:24Z
+**User Input**: (hook 기록 2026-12-12T10:15:24Z)
+**AI Response**: "공개 Release v0.3.3 실행 성공, 받은 exe SHA-256 일치 · 제품 버전 0.3.3 · 실행 확인 → Latest 게시. 4 사이클 완료. 공개 저장소의 시험 파일 복구 (이슈 #1 시험) 는 다음 게시 때 반영 (exe 영향 없음)"
+**Context**: OPERATIONS Deployment Pipeline 완료
+
+---
+## 사용자 입력 (hook 자동 기록)
+**Timestamp**: 2026-12-12T11:18:44Z
+**User Input**: "근데 이거 고정 해제 뭐로해? winder 창을 다시 활성화하면 반여이 뭐야? 그냥 바로 보여야하는거아냐? 그리고 핀 눌러서 바로 해제할 수 있고 그랬으면 좋겠는데 이거 어려운건가?"
+**Context**: COMPLETED (4 사이클, v0.3.3 게시) · UserPromptSubmit hook
+
+---
+
+## 사용자 입력 (hook 자동 기록)
+**Timestamp**: 2026-12-12T11:23:37Z
+**User Input**: "음.. 원래 탐색기에 없는 것 같긴한데 Ctrl+Wheel UP down같은거로 안에 글자나 그런것들 좀 더 키우거나 작게하거나 그런것도 되나? 물론 가장 작은게 지금 기본값인거고 더 크게하거나 할 수 있으면 좋겠어서. 근데 이게 모든 다 그걸 말하는건 아니고, 그 딱 메인에 있는 그 보이는 창 부분 말하는 거고, 그리고 좌측사이드바 늘리고 줄이는거나 접는게 없네 지금 ㅋㅋ. 그것도 좀 해주면 좋겠고, Ctrl+P는 아주 좋긴하네 편하네. 근데 지금 아직 뭔가 너무 별개의 응용 프로그램같은 ㅡ낌? 그 탭이나 이런저런게 뭔느낌인지 알겠지. 맨위에 저것도 그렇고, 뭔가 좀 어색하다해야할지 이상해서 그거 좀 보완해놔주고..
+
+이거까지 다 하고나면 이제 설치형 만드는거를 슬슬 할까 싶네"
+**Context**: COMPLETED (4 사이클, v0.3.3 게시) · UserPromptSubmit hook
+
+---
+
+
+## U17 보완 (변경 요청) - 핀 클릭 해제 · 즉시 반영, v0.3.4
+**Timestamp**: 2026-12-12T11:18:44Z
+**User Input**: (hook 기록 2026-12-12T11:18:44Z)
+**AI Response**: "사이드바 핀 칸 클릭 = 바로 고정 해제, 빠른 액세스 고정 파일 감시로 탐색기 변경 즉시 반영, Winder 고정 · 해제 즉시 화면 반영. check.ps1 통과 755/0/5, 화면 캡처로 외부 고정 즉시 표시 · 핀 클릭 해제 확인. 0.3.4 게시"
+**Context**: 4 사이클 U17 변경 요청 (Request Changes)
+
+---
+
+## 다음 요청 접수 (5 사이클 후보)
+**Timestamp**: 2026-12-12T11:23:37Z
+**User Input**: (hook 기록 2026-12-12T11:23:37Z)
+**AI Response**: "v0.3.4 게시 후 5 사이클로 진행 예정: Ctrl+휠 내용 확대, 사이드바 접기 · 크기 조절 단추, 탐색기형 창 구성 (제목 표시줄 탭, 주소 줄 · 명령 모음 순서). 이후 설치형"
+**Context**: 피드백 접수
+
+---
