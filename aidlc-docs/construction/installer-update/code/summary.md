@@ -1,0 +1,20 @@
+# U20 설치 파일 · 자동 업데이트 - 코드 요약 (5 사이클)
+
+| 파일 | 내용 |
+| --- | --- |
+| `crates/winder-core/src/update.rs` | 버전 해석 · 비교, `winder-update.txt` 해석 (파일 이름 · SHA-256 형식 검사), `pending.txt`, 하루 1회 판정 (순수) |
+| `crates/winder-core/tests/update.rs` | 5개 시험 (버전 순서, 잘못된 정보 거부, 경로 문자 거부, 주기) |
+| `crates/winder-shell/src/updater.rs` | WinHTTP GET (상태 200, 크기 상한), BCrypt SHA-256, 받기 · 보관 (`check_and_stage`), 시작 때 교체 (`apply_pending`), `.old-*` 정리. debug 빌드만 `WINDER_UPDATE_BASE` 로 시험 서버 지정 |
+| `crates/winder-app/src/main.rs` | OS 확인 뒤 (`--hotkey-off` 제외) 교체 → 같은 인수로 다시 실행 |
+| `crates/winder-ui/src/win/app.rs` | 첫 프레임 뒤 확인 시작, `Effect::RestartForUpdate` (새 창 + 이 창 닫기) |
+| `crates/winder-core/src/state.rs` | `NoticeKind::UpdateReady`, `Command::UpdateReady`, 배너 동작 = 다시 시작 |
+| `crates/winder-core/src/settings.rs` · `settings_dialog.rs` | `[general] auto_update` (기본 true), 설정 [일반] 확인란 |
+| `installer/winder.iss` | Inno Setup 스크립트 (FR-67 ~ 69) |
+| `.github/workflows/release.yml` | 설치 파일 빌드 · `winder-update.txt` 작성 · 첨부 (FR-70) |
+| `tools/check.ps1` | 네트워크 API 는 updater.rs 에만 허용 (NFR-13 변경 반영) |
+
+## 시험 (로컬)
+- 시험 서버 (python http.server) + debug 복사본: 받기 · 해시 확인 · `pending.txt` ✅, 배너 표시 ✅, 다시 실행 때 exe 교체 (해시 일치) · `.old-*` 다음 시작에 정리 ✅, [다시 시작] 단추 → 이전 창 닫힘 · 새 버전 실행 ✅
+- 설치 파일: 조용한 설치 (파일 · 시작 메뉴 · 제거 항목) ✅, 실행 중 덮어쓰기 설치 (설치 폴더 프로세스만 종료) ✅, 조용한 제거 (파일 · 바로 가기 · 제거 항목 정리) ✅
+- 결함 수정: 첫 제거 시험에서 조용한 제거가 설정 · 세션 폴더를 지움 (MsgBox 가 억제되며 [예] 로 처리) → `UninstallSilent()` 면 지우지 않고 `SuppressibleMsgBox` 기본값 [아니요] 로 수정, 다시 시험해 보존 확인 ✅
+- `tools/check.ps1` 통과

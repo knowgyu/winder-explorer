@@ -42,6 +42,7 @@ use winder_shell::hotkey::LaunchHotkey;
 use winder_shell::log::{self, LogConfig, LogLevel};
 use winder_shell::shell_tasks::ShellTaskHandler;
 use winder_shell::system;
+use winder_shell::updater;
 use winder_shell::{log_error, log_warn};
 use winder_ui::{
     FolderObserver, MainWindow, MainWindowConfig, OpsObserver, StartupClock, StartupObserver,
@@ -96,7 +97,21 @@ fn run(main_start: Instant, args: AppArgs) -> ExitCode {
         .record(StartupStage::OsCheck, started.elapsed());
 
     // 4. 분기: 상주 실행 모드 · 복구 명령은 주 창을 만들지 않는다 (BR-F-01 · 46 · 48).
-    match parse_launch_args(&args.launch) {
+    let mode = parse_launch_args(&args.launch);
+    // 3-1. U20 (FR-66): 받아 둔 새 버전이 있으면 이 exe 를 바꾸고 같은 인수로 다시 실행 (주 창 · 상주 실행 모드).
+    if supported
+        && !matches!(mode, LaunchMode::HotkeyOff)
+        && let Some(exe) = updater::apply_pending(env!("CARGO_PKG_VERSION"))
+    {
+        match std::process::Command::new(&exe)
+            .args(std::env::args_os().skip(1))
+            .spawn()
+        {
+            Ok(_) => return ExitCode::Normal,
+            Err(error) => log_warn!("업데이트한 Winder 를 다시 실행하지 못했습니다: {error}"),
+        }
+    }
+    match mode {
         LaunchMode::HotkeyAgent { combo } => {
             if !supported {
                 return ExitCode::UnsupportedOs;

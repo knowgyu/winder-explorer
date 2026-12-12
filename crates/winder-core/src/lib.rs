@@ -36,6 +36,7 @@ pub mod task;
 pub mod theme;
 pub mod toml_lite;
 pub mod undo;
+pub mod update;
 pub mod verify;
 pub mod view;
 pub mod watch;

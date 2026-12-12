@@ -1,11 +1,19 @@
 # Winder
 
-Windows 11 용 파일 탐색기 (Rust, Win32 · COM 공개 API 만 사용). 설치 없이 exe 1개로 실행하며, 실행할 때마다 새 프로세스 · 새 창으로 열립니다.
+Windows 11 용 파일 탐색기 (Rust, Win32 · COM 공개 API 만 사용). 설치 파일 또는 exe 1개 (portable) 로 실행하며, 실행할 때마다 새 프로세스 · 새 창으로 열립니다.
 
 ## 내려받기
 
-- [Releases](https://github.com/knowgyu/winder-explorer/releases/latest) 에서 `winder-<버전>-x64.exe` 를 받아 실행 (Windows 11 22H2 이상, x64, 설치 없음)
-- 함께 올린 `.sha256` 파일로 내려받은 exe 의 SHA-256 을 확인할 수 있습니다
+[Releases](https://github.com/knowgyu/winder-explorer/releases/latest) (Windows 11 22H2 이상, x64)
+
+| 파일 | 내용 |
+| --- | --- |
+| `winder-setup-<버전>-x64.exe` | 설치 파일 (추천). 내 계정에만 설치 (`%LOCALAPPDATA%\Programs\Winder`, 관리자 권한 없음), 시작 메뉴 등록, "설치된 앱" 에서 제거 |
+| `winder-<버전>-x64.exe` | portable. 설치 없이 아무 폴더에서 실행 |
+
+- 자동 업데이트 (v0.4.0 부터, 둘 다): 하루 1회 새 버전을 확인해 받아 두고 배너로 알림. 다음에 시작할 때 (또는 배너의 [다시 시작]) 새 버전으로 바뀜. 설정 [일반] 에서 끌 수 있음
+- 서명하지 않은 파일이라 처음 실행할 때 "Windows의 PC 보호" 창이 뜰 수 있음: [추가 정보] → [실행]
+- 함께 올린 `.sha256` 파일로 내려받은 파일의 SHA-256 을 확인할 수 있습니다
 - 코드 서명이 없어 처음 실행할 때 Windows SmartScreen 경고가 나올 수 있습니다 ([추가 정보] → [실행])
 
 ## 개발 기록

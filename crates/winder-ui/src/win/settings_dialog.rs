@@ -102,6 +102,7 @@ const ID_BROWSE: u16 = 116;
 const ID_RESTORE_LABEL: u16 = 117;
 const ID_RESTORE: u16 = 118;
 const ID_REMEMBER: u16 = 120;
+const ID_AUTO_UPDATE: u16 = 119;
 const ID_VIEW_LABEL: u16 = 121;
 const ID_VIEW: u16 = 122;
 const ID_THEME_LABEL: u16 = 123;
@@ -586,6 +587,17 @@ fn build(hwnd: HWND, dpi: u32, font: Option<&GdiFont>) -> AppResult<(Vec<Place>,
     ));
     specs.push((
         spec("ComboBox", "", combo, ID_RESTORE, p, (0, 188, 240, 200)),
+        fixed,
+    ));
+    specs.push((
+        spec(
+            "Button",
+            label(StrKey::SettingsAutoUpdate),
+            check(true),
+            ID_AUTO_UPDATE,
+            p,
+            (0, 236, 480, 24),
+        ),
         fixed,
     ));
     // 1 보기.
@@ -1187,6 +1199,7 @@ fn fill(hwnd: HWND) {
         .unwrap_or(0);
     send(hwnd, ID_RESTORE, CB_SETCURSEL, policy, 0);
     set_checked(hwnd, ID_REMEMBER, settings.general.remember_layout);
+    set_checked(hwnd, ID_AUTO_UPDATE, settings.general.auto_update);
     let view = VIEWS
         .iter()
         .position(|(v, _)| *v == settings.general.default_view)
@@ -1694,6 +1707,10 @@ fn on_command(hwnd: HWND, id: u16, code: u32) {
                 apply(|s| s.general.restore = policy);
             }
         }
+        (ID_AUTO_UPDATE, BN_CLICKED) => {
+            let on = checked(hwnd, ID_AUTO_UPDATE);
+            apply(|s| s.general.auto_update = on);
+        }
         (ID_REMEMBER, BN_CLICKED) => {
             let on = checked(hwnd, ID_REMEMBER);
             enable(hwnd, ID_VIEW, !on);
@@ -1838,6 +1855,7 @@ fn reset_page(hwnd: HWND) {
         0 => {
             s.start = StartSetting::default();
             s.general.restore = GeneralSetting::default().restore;
+            s.general.auto_update = GeneralSetting::default().auto_update;
         }
         1 => {
             let base = GeneralSetting::default();

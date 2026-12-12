@@ -235,6 +235,9 @@ pub(super) const fn ko(key: StrKey) -> &'static str {
         StrKey::RestoreOffer => "직전에 비정상 종료된 창 {0}개를 복원할까요?",
         StrKey::RestoreAccept => "복원",
         StrKey::RestoreDiscard => "버리기",
+        StrKey::UpdateReady => "Winder {0} 을 받았습니다. 다음에 시작할 때 새 버전으로 바뀝니다.",
+        StrKey::UpdateRestart => "다시 시작",
+        StrKey::SettingsAutoUpdate => "새 버전 자동 업데이트 (하루 1회 확인, 다음 시작 때 적용)",
         StrKey::RestorePartial => "일부 pane 위치를 찾지 못해 시작 위치로 열었습니다",
         StrKey::SettingsReplaced => {
             "설정 파일의 일부 항목을 읽지 못해 기본값을 썼습니다: {0}. 원본은 {1}"

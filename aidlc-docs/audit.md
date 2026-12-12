@@ -2765,3 +2765,71 @@ Winder같은거 어때"
 **Context**: 4 사이클 변경 요청 (U19)
 
 ---
+
+## v0.3.6 게시 확인
+**Timestamp**: 2026-12-12T13:40:00Z
+**User Input**: (hook 기록 2026-12-12T13:08:28Z)
+**AI Response**: "공개 Release v0.3.6 실행 성공, 받은 exe SHA-256 일치 · 제품 버전 0.3.6 · 실행 확인 → Latest"
+**Context**: 게시 완료
+
+---
+## 사용자 입력 (hook 자동 기록)
+**Timestamp**: 2026-12-12T13:34:51Z
+**User Input**: "설치형은 어떻게 작업할거야?"
+**Context**: COMPLETED (4 사이클, v0.3.3 게시) · UserPromptSubmit hook
+
+---
+
+
+## 설치형 작업 방식 문의
+**Timestamp**: 2026-12-12T13:34:51Z
+**User Input**: (hook 기록 2026-12-12T13:34:51Z)
+**AI Response**: "설치형 계획 안내: 5 사이클 (가벼운 AI-DLC). Inno Setup 사용자별 설치 (관리자 권한 없음, %LOCALAPPDATA%\Programs\Winder, 시작 메뉴 · 제거 항목 HKCU, 실행 중 Winder · 실행 단축키 상주 종료, 제거 때 Run 값 정리, 설정은 남길지 선택), CI 에서 설치 파일 빌드 · Release 첨부 (portable exe 유지), 자동 업데이트 = NFR-13 변경 필요 → 기본 켜짐 하루 1회 GitHub Releases 확인 · 배너 · 설치 파일 받아 실행 (설정에서 끔). 서명 없음 = SmartScreen 경고 유지. 결정 요청: 자동 업데이트 포함 여부, Inno Setup 도구 사용 승인"
+**Context**: 5 사이클 범위 문의 (작업 변경 없음)
+
+---
+## 사용자 입력 (hook 자동 기록)
+**Timestamp**: 2026-12-12T13:35:58Z
+**User Input**: "걱정되는건 finder처럼 column view인게 문제가 되진 않을지? 저작권이나 특허상? 혹은 이름 등등 스토어에 올릴 떄 저작권문제가되진않을지"
+**Context**: COMPLETED (4 사이클, v0.3.3 게시) · UserPromptSubmit hook
+
+---
+
+
+## 칼럼뷰 · 이름 저작권 · 특허 문의
+**Timestamp**: 2026-12-12T13:35:58Z
+**User Input**: (hook 기록 2026-12-12T13:35:58Z)
+**AI Response**: "칼럼뷰 (Miller columns) = 1980년대 NeXTSTEP 부터 널리 쓰인 방식, 저작권은 아이디어 · 기능 배치를 보호하지 않음, 알려진 특허 없음 (확인된 법률 판단은 아님). 주의 = Apple 아이콘 · 이름 · 화면 복제 금지 (현재 Segoe 아이콘 · 자체 그리기라 해당 없음). 이름 Winder = 영어 일반 단어지만 Windows + Finder 연상, Store 정책 10.1 (같은 이름 금지) · 11.2 (상표) 확인 필요, 배포 전 KIPRIS · USPTO · Store 이름 검색 권장. 변호사 아님 명시"
+**Context**: 5 사이클 시작 전 문의 (작업 변경 없음)
+
+---
+## 사용자 입력 (hook 자동 기록)
+**Timestamp**: 2026-12-12T13:39:24Z
+**User Input**: "팔 생각은 없어 그냥 무료로 공개할 생각이지. 자동업데이트도 만들고 설치파일도 만들고싶어. 근데 이 설치파일 했을 떄 장점은 뭐야? 그리고 자동업데이트가 그냥 업데이트생기면 알람 뜨고, 자동업데이트되고나서 나중에 뭐 PC를 껐다켜든 이거 프로세스가 종료되고 새로뜨든 그 상황에서 새로운 버전으로 뜨는걸 원하긴 하거든. 그리고 이렇게 마음대로 store에 올려도 괜찮아? 왜냐면 이거 그냥 자꾸 그 막 이상하게 서명 어쩌구 뜨는게 불편해서 .."
+**Context**: COMPLETED (4 사이클, v0.3.3 게시) · UserPromptSubmit hook
+
+---
+
+
+## 설치형 장점 · 자동 업데이트 방식 · Store 무료 공개 문의
+**Timestamp**: 2026-12-12T13:39:24Z
+**User Input**: (hook 기록 2026-12-12T13:39:24Z)
+**AI Response**: "무료 공개 · 설치 파일 + 자동 업데이트 희망 확인. 설치 파일 장점 (고정 위치 · 시작 메뉴 · 제거 항목 · 업데이트 대상) 안내, 원하는 업데이트 = 백그라운드 받기 + 다음 실행 때 새 버전 (가능, 해시 확인 · 교체 단계). Store 무료 공개 가능 (개인 등록 무료), MSIX 를 Microsoft 가 서명 → SmartScreen 경고 없음 · Store 가 자동 업데이트. 단 Store 판은 자체 업데이트 금지 · 실행 단축키 시작 등록 방식 변경 필요 · 계정 등록 · 이름 예약은 사용자가 직접. 추천 = 5 사이클: GitHub 설치 파일 + 자체 업데이트 (v0.4.0) → Store MSIX 판"
+**Context**: 5 사이클 범위 결정 대기
+
+---
+## 사용자 입력 (hook 자동 기록)
+**Timestamp**: 2026-12-12T13:41:00Z
+**User Input**: "그냥 github 설치파일 + portable로만 할까 싶기도하고 ..? store는 나중에 하는거로하고"
+**Context**: COMPLETED (4 사이클, v0.3.3 게시) · UserPromptSubmit hook
+
+---
+
+
+## 5 사이클 - 설치 파일 · 자동 업데이트 (Code Generation · Build and Test · Deployment)
+**Timestamp**: 2026-12-12T13:41:00Z
+**User Input**: (hook 기록 2026-12-12T13:41:00Z)
+**AI Response**: "Store 는 나중, GitHub 설치 파일 + portable + 자동 업데이트로 5 사이클 (light) 진행, 추천값 적용. 구현: core update.rs (버전 · 정보 파일 · 주기), shell updater.rs (WinHTTP · SHA-256 · 받기 · 시작 때 교체), 배너 [다시 시작], 설정 [일반] 자동 업데이트 확인란, installer/winder.iss (Inno Setup, 사용자 단위 설치), release.yml (설치 파일 · winder-update.txt 첨부), check.ps1 네트워크 규칙 = updater.rs 만 허용 (NFR-13 변경). 로컬 시험: 받기 · 배너 · 다시 실행 교체 · [다시 시작] · 설치 · 덮어쓰기 · 제거 통과. 사고: 첫 조용한 제거 시험이 이 PC 의 %APPDATA%\\Winder · %LOCALAPPDATA%\\Winder 를 지움 (MsgBox 억제 시 [예] 처리) → 조용한 제거는 지우지 않도록 수정 · 재시험 통과, 사용자에게 보고. v0.4.0 게시 진행"
+**Context**: 5 사이클 Construction · Operations (위임 진행)
+
+---

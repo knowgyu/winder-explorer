@@ -1440,6 +1440,7 @@ fn after_first_frame(inner: &Inner) {
             }
         });
     }
+    start_update_check(inner);
     let hwnd = inner.hwnd.get();
     // SAFETY: 우리 주 창의 상태 표시줄 갱신 타이머.
     unsafe { SetTimer(Some(hwnd), TIMER_STATUS, STATUS_INTERVAL_MS, None) };
@@ -2325,6 +2326,12 @@ fn execute(inner: &Inner, effect: Effect) {
         // U2 입력 (N20): 표시 옵션 쓰기 (사용자 조작만, LC-23) · 새 창 (BR-N-54).
         Effect::WriteDisplayOption(option, value) => write_display_option(inner, option, value),
         Effect::LaunchNewWindow(location, layout) => launch_new_window(location.as_ref(), layout),
+        Effect::RestartForUpdate(location, layout) => {
+            // 새 프로세스가 시작하면서 받아 둔 새 버전으로 바꾼 뒤 다시 실행된다 (main 3-1).
+            launch_new_window(location.as_ref(), layout);
+            // SAFETY: 우리 주 창에 닫기 요청.
+            let _ = unsafe { PostMessageW(Some(inner.hwnd.get()), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        }
         // U3 파일 조작 효과 (계획 Step O12, 아래 "U3" 절): C1 = `ops`, C2 = `shell_ui`, 타이머 · 종료 = 이 파일.
         Effect::SetClipboard(intent, items) => {
             let started = Instant::now();
@@ -3964,6 +3971,22 @@ fn write_display_option(inner: &Inner, option: DisplayOption, value: bool) {
 }
 
 /// `Effect::LaunchNewWindow` (BR-N-54): 위치의 파싱 이름을 인수 1개로 새 프로세스 (없으면 인수 없이).
+/// U20 (FR-63 · 65): 자동 업데이트를 켰고 마지막 확인에서 하루가 지났으면 작업 스레드에서 확인 · 받기.
+fn start_update_check(inner: &Inner) {
+    if !inner.state.borrow().settings.general.auto_update || !winder_shell::updater::due() {
+        return;
+    }
+    let sender = inner.sender.clone();
+    spawn_helper(
+        "winder-update-check",
+        move || match winder_shell::updater::check_and_stage(env!("CARGO_PKG_VERSION")) {
+            Ok(Some(version)) => sender.send(UiEvent::Command(Command::UpdateReady(version))),
+            Ok(None) => log_debug!("새 버전 없음"),
+            Err(error) => log_debug!("업데이트 확인 실패: {error}"),
+        },
+    );
+}
+
 fn launch_new_window(location: Option<&Location>, layout: LayoutModel) {
     let argument = match location {
         Some(Location::Item { id, .. }) => {

@@ -5,8 +5,9 @@
 
 .DESCRIPTION
   종료 코드 0 = 모두 통과, 1 = 실패 단계 있음. 소스 검사 항목:
-  - AC-34-4 / NFR-13: 네트워크 API (WinHttp, WinInet, WSAStartup, TcpStream, UdpSocket, TcpListener,
-    windows 기능 Win32_Networking) 사용 0건
+  - AC-34-4 / NFR-13 (5 사이클 변경): 네트워크 API (WinHttp, WinInet, WSAStartup, TcpStream, UdpSocket,
+    TcpListener, windows 기능 Win32_Networking) 는 자동 업데이트 모듈 (winder-shell/src/updater.rs, 기능은
+    winder-shell/Cargo.toml 의 Win32_Networking_WinHttp) 밖에서 0건
   - NFR-13: HKEY_LOCAL_MACHINE 0건 (읽기만 하는 줄은 'check:allow-hklm-read' 표시로 허용)
   - NFR-18: 키보드 훅 (WH_KEYBOARD, WH_KEYBOARD_LL, SetWindowsHookEx) 0건
   - 구조: winder-core 는 windows 계열 crate 에 의존하지 않음, winder-core · winder-app 은 #![forbid(unsafe_code)]
@@ -135,8 +136,12 @@ function Test-SourceRule {
 
     # AC-34-4 / NFR-13: no network
     $net = @('\bWinHttp', '\bWinInet\b', '\bInternetOpen', '\bWSAStartup\b', '\bTcpStream\b', '\bUdpSocket\b', '\bTcpListener\b')
-    $violations += Find-Violation -Sources $allRs -Patterns $net -Rule 'network API (AC-34-4)'
-    $violations += Find-Violation -Sources $Manifests -Patterns @('Win32_Networking', '^\s*(reqwest|ureq|hyper|curl)\s*=') -Rule 'network dependency (AC-34-4)'
+    # Cycle 5 (U20): only the auto update module talks to the network (WinHTTP, feature in winder-shell only).
+    $updaterModule = 'crates/winder-shell/src/updater.rs'
+    $violations += Find-Violation -Sources @($allRs | Where-Object { $_.Path -ne $updaterModule }) -Patterns $net -Rule 'network API (AC-34-4)'
+    $violations += Find-Violation -Sources $Manifests -Patterns @('^\s*(reqwest|ureq|hyper|curl)\s*=') -Rule 'network dependency (AC-34-4)'
+    $violations += Find-Violation -Sources @($Manifests | Where-Object { $_.Path -ne 'crates/winder-shell/Cargo.toml' }) -Patterns @('Win32_Networking') -Rule 'network dependency (AC-34-4)'
+    $violations += Find-Violation -Sources @($Manifests | Where-Object { $_.Path -eq 'crates/winder-shell/Cargo.toml' }) -Patterns @('Win32_Networking_(?!WinHttp\b)') -Rule 'network dependency (AC-34-4)'
 
     # NFR-13: HKCU only
     $violations += Find-Violation -Sources $allRs -Patterns @('HKEY_LOCAL_MACHINE') -Rule 'HKLM (NFR-13)' -AllowMarker 'check:allow-hklm-read'
@@ -189,7 +194,7 @@ function Test-SourceRule {
         '\bfs::(copy|rename|remove_\w+|hard_link)\b',
         '\bstd::fs::\{[^}]*\b(copy|rename|remove_\w+|hard_link)\b')
     $fileApiExempt = '^crates/[^/]+/tests/|^crates/winder-app/src/verify/'
-    $ownFileModule = '^crates/winder-shell/src/(log|settings|session)(\.rs$|/)'
+    $ownFileModule = '^crates/winder-shell/src/(log|settings|session|updater)(\.rs$|/)'
     $fileApiScope = @($allRs | Where-Object { $_.Path -notmatch $fileApiExempt })
     $ownFiles = @($fileApiScope | Where-Object { $_.Path -match $ownFileModule })
     $otherFiles = @($fileApiScope | Where-Object { $_.Path -notmatch $ownFileModule })

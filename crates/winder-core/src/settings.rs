@@ -167,6 +167,8 @@ pub struct GeneralSetting {
     pub settings_page: String,
     /// 테마 (U13 FR-53).
     pub theme: ThemeMode,
+    /// 자동 업데이트 (U20 FR-63): 하루 1회 확인 · 받기, 다음 시작 때 적용.
+    pub auto_update: bool,
 }
 
 impl Default for GeneralSetting {
@@ -177,6 +179,7 @@ impl Default for GeneralSetting {
             default_view: ViewMode::Details,
             settings_page: String::new(),
             theme: ThemeMode::System,
+            auto_update: true,
         }
     }
 }
@@ -724,6 +727,7 @@ impl Settings {
                 "remember_layout",
                 &Value::Bool(self.general.remember_layout),
             )
+            .value("auto_update", &Value::Bool(self.general.auto_update))
             .value(
                 "restore",
                 &Value::Str(self.general.restore.name().to_owned()),
@@ -834,6 +838,9 @@ impl Settings {
         }
         if let Some(on) = r.optional("general", "remember_layout", Value::as_bool) {
             s.general.remember_layout = on;
+        }
+        if let Some(on) = r.optional("general", "auto_update", Value::as_bool) {
+            s.general.auto_update = on;
         }
         if let Some(policy) = r.optional("general", "restore", |v| {
             v.as_str().and_then(RestorePolicy::from_name)

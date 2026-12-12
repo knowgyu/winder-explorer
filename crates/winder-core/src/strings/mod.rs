@@ -544,6 +544,12 @@ RestoreOffer = 1,
 RestoreAccept = 0,
 /// 버리기 단추.
 RestoreDiscard = 0,
+/// 업데이트 받음 (U20 FR-65): {0} = 새 버전.
+UpdateReady = 1,
+/// 업데이트 배너 동작 단추.
+UpdateRestart = 0,
+/// 설정: 자동 업데이트 확인란.
+SettingsAutoUpdate = 0,
 /// 일부 pane 위치 실패.
 RestorePartial = 0,
 /// 설정 항목 대체 (항목, 백업 파일).

@@ -1,5 +1,5 @@
-# Release (NFR-16): on a version tag push, run the same checks as CI, build the portable exe and attach it
-# to a GitHub Release. Nothing else is published. Rollback = aidlc-docs/operations/deployment-pipeline/rollback-runbook.md
+# Release (NFR-16, U20): on a version tag push, run the same checks as CI, build the portable exe and the
+# per-user installer, write the update manifest (winder-update.txt) and attach them to a GitHub Release. Nothing else is published. Rollback = aidlc-docs/operations/deployment-pipeline/rollback-runbook.md
 name: Release
 
 on:
@@ -47,11 +47,35 @@ jobs:
             ForEach-Object { "$($_.Hash.ToLower())  winder-$tag-x64.exe" } |
             Set-Content -Encoding ascii "dist/winder-$tag-x64.exe.sha256"
 
+      - name: Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $tag = "${{ github.ref_name }}"
+          $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          & $iscc /Q "/DAppVersion=$($tag.TrimStart('v'))" installer/winder.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          $setup = "winder-setup-$tag-x64.exe"
+          Get-FileHash "dist/$setup" -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $setup" } |
+            Set-Content -Encoding ascii "dist/$setup.sha256"
+
+      - name: Update manifest (winder-update.txt, read by the app's auto update)
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $exe = "winder-$tag-x64.exe"
+          $hash = (Get-FileHash "dist/$exe" -Algorithm SHA256).Hash.ToLower()
+          "version=$($tag.TrimStart('v'))`nfile=$exe`nsha256=$hash`n" |
+            Set-Content -Encoding ascii -NoNewline "dist/winder-update.txt"
+
       - name: Create the GitHub Release (draft)
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = "${{ github.ref_name }}"
-          gh release create $tag "dist/winder-$tag-x64.exe" "dist/winder-$tag-x64.exe.sha256" `
-            --draft --title "Winder $tag" --notes "Portable exe (Windows 11 22H2+ x64). See README."
+          gh release create $tag "dist/winder-setup-$tag-x64.exe" "dist/winder-setup-$tag-x64.exe.sha256" `
+            "dist/winder-$tag-x64.exe" "dist/winder-$tag-x64.exe.sha256" "dist/winder-update.txt" `
+            --draft --title "Winder $tag" `
+            --notes "Installer (winder-setup, per-user, no admin) or portable exe. Windows 11 22H2+ x64. See README."

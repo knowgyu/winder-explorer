@@ -356,6 +356,7 @@ fn general_settings_round_trip_and_old_files_stay_quiet() {
             default_view: ViewMode::List,
             settings_page: "keys".into(),
             theme: winder_core::theme::ThemeMode::Dark,
+            auto_update: false,
         },
         ..Settings::default()
     };

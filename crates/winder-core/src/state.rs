@@ -500,6 +500,11 @@ pub enum NoticeKind {
         /// 세션 파일 이름 (최근 순).
         files: Vec<String>,
     },
+    /// 새 버전을 받아 둠 (U20 FR-65). 동작 단추 = 지금 다시 시작.
+    UpdateReady {
+        /// 새 버전.
+        version: String,
+    },
     /// 일반 안내 (휴지통 · 경로 · 실행 단축키 결과 등).
     Message(String),
 }
@@ -524,6 +529,7 @@ impl NoticeKind {
             NoticeKind::RestoreOffer { files } => {
                 text_with(StrKey::RestoreOffer, &[&files.len().to_string()])
             }
+            NoticeKind::UpdateReady { version } => text_with(StrKey::UpdateReady, &[version]),
             NoticeKind::Message(text) => text.clone(),
         }
     }
@@ -532,6 +538,7 @@ impl NoticeKind {
     pub fn action_label(&self) -> Option<&'static str> {
         match self {
             NoticeKind::RestoreOffer { .. } => Some(text(StrKey::RestoreAccept)),
+            NoticeKind::UpdateReady { .. } => Some(text(StrKey::UpdateRestart)),
             _ => None,
         }
     }
@@ -1100,6 +1107,8 @@ pub enum Command {
     SettingsReloaded(Box<Settings>),
     /// 주인 없는 세션 발견 (첫 프레임 뒤, BR-G-33).
     RestoreOffered(Vec<String>),
+    /// 새 버전을 받아 둠 (U20 FR-65, 같은 버전 배너가 있으면 그대로).
+    UpdateReady(String),
     /// 배너 동작 단추 (복원 제안 = 복원).
     NoticeAction(NoticeId),
     /// U6 세션 복원 (`--restore`, BR-G-34): 레이아웃 · 비율 · pane 2 ~ 4 위치 · 보기 · 활성 pane.
@@ -1203,6 +1212,8 @@ pub enum Effect {
     UseKeymap,
     /// 세션 복원 (첫 파일 = 이 창, 나머지 = 새 프로세스, BR-G-34).
     RestoreSessions(Vec<String>),
+    /// 업데이트 적용 다시 시작 (U20 FR-65): 지금 위치 · 레이아웃으로 새 프로세스를 띄운 뒤 이 창을 닫는다.
+    RestartForUpdate(Option<Location>, LayoutModel),
     /// 세션 파일 삭제 (버리기, BR-G-34).
     DiscardSessions(Vec<String>),
 }
@@ -1517,6 +1528,15 @@ pub fn reduce(state: &mut WindowState, command: Command) -> Vec<Effect> {
             let last = state.settings.last.clone();
             state.settings = Settings { last, ..*settings };
             fx.push(Effect::UseKeymap);
+        }
+        Command::UpdateReady(version) => {
+            let shown = state
+                .notices
+                .iter()
+                .any(|(_, n)| matches!(n, NoticeKind::UpdateReady { version: v } if *v == version));
+            if !shown {
+                state.push_notice(NoticeKind::UpdateReady { version });
+            }
         }
         Command::RestoreOffered(files) => {
             // U10 FR-42: 복원 방식 (묻기 · 항상 · 안 함).
@@ -2879,6 +2899,15 @@ fn settings_saved(state: &mut WindowState, settings: Settings, fx: &mut Vec<Effe
 
 /// 배너 동작 단추 (BR-G-34).
 fn notice_action(state: &mut WindowState, id: NoticeId, fx: &mut Vec<Effect>) {
+    if let Some((_, NoticeKind::UpdateReady { .. })) = state.notices.iter().find(|(n, _)| *n == id)
+    {
+        state.remove_notice(id);
+        let target = state
+            .active_pane()
+            .map(|p| p.search.shown_scope().unwrap_or_else(|| p.location.clone()));
+        fx.push(Effect::RestartForUpdate(target, state.layout));
+        return;
+    }
     if let Some((_, NoticeKind::RestoreOffer { .. })) = state.notices.iter().find(|(n, _)| *n == id)
         && let Some(NoticeKind::RestoreOffer { files }) = state.remove_notice(id)
     {
