@@ -86,6 +86,7 @@ pub(super) fn paint(view: &ColumnView, inner: &Inner) {
         let scroll_x = st.scroll_x;
         let focused = st.focused;
         let highlight = st.drop.highlight.clone();
+        let marquee = st.drag.clone();
         // 열마다: 보이는 행 범위 · 행 → 항목 번호 (필터 반영) 를 먼저 구한다 (그리는 동안은 필드별로 빌림).
         let visible = strip.visible_columns(scroll_x, metrics.width);
         let plans: Vec<ColumnPlan> = visible
@@ -327,6 +328,26 @@ pub(super) fn paint(view: &ColumnView, inner: &Inner) {
                 ended.insert(column.id);
                 end_painted.push(column.id);
             }
+        }
+        // 사각형 끌기 선택 (FR-61): 시작한 열 안으로 자른 반투명 강조색 사각형.
+        if let Some(super::Drag::Marquee {
+            column,
+            start_x,
+            start_y,
+            x,
+            y,
+            ..
+        }) = &marquee
+            && let Some(plan) = plans.iter().find(|p| p.index == *column)
+        {
+            let area = Rect::new(
+                (*start_x).min(*x).max(plan.left),
+                (*start_y).min(*y) - plan.scroll,
+                (*start_x).max(*x).min(plan.right - 1),
+                (*start_y).max(*y) - plan.scroll,
+            );
+            render.fill_translucent(area, palette.accent, 0.2);
+            render.outline(area, palette.accent);
         }
         // 미리보기 열 (BR-C-33 · 34 · 37).
         if let (Some(span), Some(format)) = (strip.preview, &format) {

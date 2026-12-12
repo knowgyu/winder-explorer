@@ -116,6 +116,8 @@ StatusSelected = 1,
 StatusFiltered = 2,
 /// {0} = 검색 결과 수.
 StatusSearchResults = 1,
+/// 새로 고침 직후 잠깐 (FR-62).
+StatusRefreshed = 0,
 
 // ---------- 보기 모드 · 정렬 · 그룹 · 표시 옵션 (BR-N-22 · 23 · 25) ----------
 /// 아주 큰 아이콘 (256).

@@ -48,6 +48,7 @@ pub(super) const fn ko(key: StrKey) -> &'static str {
         StrKey::StatusSelected => "{0}개 선택",
         StrKey::StatusFiltered => "필터: {0}개 표시 (전체 {1}개)",
         StrKey::StatusSearchResults => "검색 결과 {0}개",
+        StrKey::StatusRefreshed => "새로 고침함",
 
         StrKey::ViewExtraLargeIcons => "아주 큰 아이콘",
         StrKey::ViewLargeIcons => "큰 아이콘",

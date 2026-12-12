@@ -9,6 +9,7 @@
 //!   경계 = 미리보기 열 너비. 열 손잡이 끌기 = 그 열 세로 스크롤
 //! - 휠 = 커서 아래 열 세로 스크롤, Shift+휠 · 가로 휠 · 가로 스크롤 막대 = 열 띠 가로 스크롤
 //! - 행을 누른 채 끌기 = 열 선택 항목 셸 드래그 (`ColumnView::begin_drag`)
+//! - 빈 곳 · 이름 글자 오른쪽에서 끌기 = 사각형 선택 (FR-61, Ctrl = 기존 선택에 뒤집어 더함, 위 · 아래 밖 = 자동 스크롤)
 //!
 //! 키보드 (방향키 · Enter · 입력 검색) 는 주 창 번역 전 처리 → `ColumnView::on_key` · `on_char`.
 
@@ -160,14 +161,21 @@ pub(super) fn handle(
             Some(LRESULT(0))
         }
         WM_LBUTTONUP => {
-            if view.st.borrow_mut().drag.take().is_some() {
+            let ended = view.st.borrow_mut().drag.take();
+            if let Some(drag) = ended {
                 // SAFETY: 이 스레드가 잡은 마우스를 놓는다.
                 let _ = unsafe { ReleaseCapture() };
+                if matches!(drag, Drag::Marquee { .. }) {
+                    view.invalidate();
+                }
             }
             Some(LRESULT(0))
         }
         WM_CAPTURECHANGED => {
-            view.st.borrow_mut().drag = None;
+            let ended = view.st.borrow_mut().drag.take();
+            if matches!(ended, Some(Drag::Marquee { .. })) {
+                view.invalidate();
+            }
             Some(LRESULT(0))
         }
         WM_SETCURSOR if (lparam.0 & 0xFFFF) as u32 == HTCLIENT => {
@@ -264,6 +272,9 @@ fn left_down(view: &ColumnView, inner: &Inner, x: i32, y: i32, shift: bool, ctrl
 fn click_row(view: &ColumnView, inner: &Inner, x: i32, y: i32, shift: bool, ctrl: bool) {
     let pane = view.pane;
     match hit_row(view, inner, x, y) {
+        RowHit::Row { column, .. } if !shift && past_name(view, inner, column, x, y) => {
+            begin_marquee(view, inner, column, x, y, ctrl);
+        }
         RowHit::Row {
             column,
             item,
@@ -321,7 +332,10 @@ fn click_row(view: &ColumnView, inner: &Inner, x: i32, y: i32, shift: bool, ctrl
                 );
             }
         }
-        RowHit::Blank { column } => app::dispatch(inner, Command::ColumnClear { pane, column }),
+        RowHit::Blank { column } if shift => {
+            app::dispatch(inner, Command::ColumnClear { pane, column });
+        }
+        RowHit::Blank { column } => begin_marquee(view, inner, column, x, y, ctrl),
         RowHit::Outside => {}
     }
 }
@@ -461,8 +475,164 @@ fn drag_move(view: &ColumnView, inner: &Inner, x: i32, y: i32) {
                 view.set_scroll_y(inner, column, scroll);
             }
         }
+        Some(Drag::Marquee { .. }) => marquee_move(view, inner, x, y),
         None => {}
     }
+}
+
+/// 행의 이름 글자 오른쪽 (아이콘 · 이름 뒤 빈 곳) 을 눌렀는지: 사각형 선택 시작 자리 (탐색기 자세히 보기와 같음).
+fn past_name(view: &ColumnView, inner: &Inner, column: usize, x: i32, y: i32) -> bool {
+    let metrics = Metrics::of(view.hwnd);
+    let (left, name) = {
+        let state = inner.state.borrow();
+        let Some(model) = state.pane(view.pane).and_then(|p| p.column.as_ref()) else {
+            return false;
+        };
+        let st = view.st.borrow();
+        let strip = strip_of(model, metrics.dpi);
+        let Some(span) = strip.columns.get(column) else {
+            return false;
+        };
+        let Some(c) = model.columns.get(column) else {
+            return false;
+        };
+        let scroll = st.col_ui(c.id).map_or(0, |u| u.scroll);
+        let name = rows::row_at(y, scroll, metrics.row, st.row_count(c))
+            .and_then(|row| st.row_item(c, row))
+            .and_then(|i| c.items.get(i))
+            .map(|i| i.name.clone());
+        (span.left - st.scroll_x, name)
+    };
+    let Some(name) = name else {
+        return false;
+    };
+    let text = {
+        let mut st = view.st.borrow_mut();
+        let Some(render) = st.render.as_mut() else {
+            return false;
+        };
+        let Ok(format) = render.text_format(metrics.dpi) else {
+            return false;
+        };
+        render
+            .text_layout(&name, &format, 100_000.0, metrics.row as f32)
+            .map(|layout| super::super::render::RenderContext::layout_width(&layout))
+            .unwrap_or(0.0)
+    };
+    let name_right = left + metrics.pad + metrics.icon + metrics.gap + text.ceil() as i32;
+    x > name_right + metrics.pad
+}
+
+/// 사각형 선택 시작: Ctrl 이 아니면 그 열 선택 해제 + 활성, 마우스를 잡는다.
+fn begin_marquee(view: &ColumnView, inner: &Inner, column: usize, x: i32, y: i32, ctrl: bool) {
+    let pane = view.pane;
+    let (id, scroll, base) = {
+        let state = inner.state.borrow();
+        let Some(c) = state
+            .pane(pane)
+            .and_then(|p| p.column.as_ref())
+            .and_then(|m| m.columns.get(column))
+        else {
+            return;
+        };
+        let scroll = view.st.borrow().col_ui(c.id).map_or(0, |u| u.scroll);
+        (c.id, scroll, ctrl.then(|| c.selection.items.clone()))
+    };
+    if !ctrl {
+        app::dispatch(inner, Command::ColumnClear { pane, column });
+    }
+    let sent = base.clone().unwrap_or_default();
+    view.st.borrow_mut().drag = Some(Drag::Marquee {
+        column,
+        id,
+        start_x: x,
+        start_y: y + scroll,
+        x,
+        y: y + scroll,
+        base,
+        sent,
+    });
+    // SAFETY: 사각형 선택 동안 우리 칼럼뷰 창이 마우스를 잡는다 (단추를 놓으면 해제).
+    unsafe { SetCapture(view.hwnd) };
+}
+
+/// 사각형 선택 끌기: 위 · 아래 밖이면 한 줄씩 자동 스크롤, 겹친 행 = 선택 (Ctrl = 시작 전 선택에 뒤집어 더함).
+fn marquee_move(view: &ColumnView, inner: &Inner, x: i32, y: i32) {
+    let metrics = Metrics::of(view.hwnd);
+    let Some(Drag::Marquee { id, .. }) = view.st.borrow().drag.clone() else {
+        return;
+    };
+    let scroll = view.st.borrow().col_ui(id).map_or(0, |u| u.scroll);
+    if y < 0 {
+        view.set_scroll_y(inner, id, scroll - metrics.row);
+    } else if y > metrics.height {
+        view.set_scroll_y(inner, id, scroll + metrics.row);
+    }
+    let scroll = view.st.borrow().col_ui(id).map_or(0, |u| u.scroll);
+    let (column, from, to, base, sent) = {
+        let mut st = view.st.borrow_mut();
+        let Some(Drag::Marquee {
+            column,
+            start_y,
+            x: cx,
+            y: cy,
+            base,
+            sent,
+            ..
+        }) = st.drag.as_mut()
+        else {
+            return;
+        };
+        *cx = x;
+        *cy = y + scroll;
+        let (low, high) = (*start_y.min(cy), *start_y.max(cy));
+        (*column, low, high, base.clone(), sent.clone())
+    };
+    let picked: Vec<ItemId> = {
+        let state = inner.state.borrow();
+        let st = view.st.borrow();
+        let Some(c) = state
+            .pane(view.pane)
+            .and_then(|p| p.column.as_ref())
+            .and_then(|m| m.columns.get(column))
+        else {
+            return;
+        };
+        let count = st.row_count(c);
+        let first = usize::try_from(from.max(0) / metrics.row).unwrap_or(0);
+        let last = usize::try_from(to.max(0) / metrics.row).unwrap_or(0);
+        let hits: Vec<ItemId> = (first..=last.min(count.saturating_sub(1)))
+            .filter(|_| count > 0 && from < rows::content_height(count, metrics.row))
+            .filter_map(|row| st.row_item(c, row))
+            .filter_map(|i| c.items.get(i).map(|item| item.id.clone()))
+            .collect();
+        match base {
+            Some(base) => {
+                let mut out: Vec<ItemId> = base
+                    .iter()
+                    .filter(|id| !hits.contains(id))
+                    .cloned()
+                    .collect();
+                out.extend(hits.into_iter().filter(|id| !base.contains(id)));
+                out
+            }
+            None => hits,
+        }
+    };
+    if picked != sent {
+        if let Some(Drag::Marquee { sent, .. }) = view.st.borrow_mut().drag.as_mut() {
+            sent.clone_from(&picked);
+        }
+        app::dispatch(
+            inner,
+            Command::ColumnSelectItems {
+                pane: view.pane,
+                column,
+                items: picked,
+            },
+        );
+    }
+    view.invalidate();
 }
 
 fn wheel_lines() -> u32 {

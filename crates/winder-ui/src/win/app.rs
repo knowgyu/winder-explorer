@@ -2212,7 +2212,12 @@ fn on_tree_selection(inner: &Inner, user: bool) {
 
 /// 명령 처리: `reduce` → 효과 실행 → 화면 반영. 효과 실행 중 들어온 명령은 대기열로 이어서 처리한다.
 pub(crate) fn dispatch(inner: &Inner, command: Command) {
+    // FR-62: 사용자 새로 고침 (F5 · Ctrl+R · 단추) 은 바뀐 것이 없어도 상태 표시줄로 알린다.
+    let refreshed = matches!(command, Command::Refresh(_));
     inner.queue.borrow_mut().push_back(command);
+    if refreshed {
+        REFRESHED_AT.with(|r| r.set(Some(Instant::now())));
+    }
     if inner.reducing.replace(true) {
         return;
     }
@@ -2238,6 +2243,9 @@ pub(crate) fn dispatch(inner: &Inner, command: Command) {
     }
     // U6: 세션 내용 변경 감지 (지연 저장, BR-G-31).
     session_ui::after_dispatch(inner);
+    if refreshed {
+        refresh_status(inner);
+    }
 }
 
 fn execute(inner: &Inner, effect: Effect) {
@@ -2662,6 +2670,11 @@ fn refresh_status(inner: &Inner) {
     } else {
         String::new()
     };
+    let timing = if refreshed_recently() {
+        text(StrKey::StatusRefreshed).to_string()
+    } else {
+        timing
+    };
     let mut parts = [items, selected, timing];
     // U4 (C12 → UC): 칼럼뷰 = 활성 열 항목 · 선택 수.
     column_ui::status_parts(inner, pane, &mut parts);
@@ -2674,6 +2687,18 @@ fn refresh_status(inner: &Inner) {
         // SAFETY: 우리 상태 표시줄 창을 다시 그리게 한다.
         let _ = unsafe { InvalidateRect(Some(status), None, false) };
     }
+}
+
+thread_local! {
+    /// 마지막 새로 고침 명령 시각 (FR-62, 상태 표시줄 셋째 칸에 잠깐 표시).
+    static REFRESHED_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+fn refreshed_recently() -> bool {
+    REFRESHED_AT.with(|r| {
+        r.get()
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(1500))
+    })
 }
 
 /// debug 상태 표시줄 셋째 칸: 시작 · 준비 시간 (BR-F-02) · UI 최대 처리 시간 (LC-06).

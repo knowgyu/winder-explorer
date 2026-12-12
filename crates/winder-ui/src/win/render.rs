@@ -373,6 +373,18 @@ impl RenderContext {
         }
     }
 
+    /// 반투명 칠하기 (`opacity` 0 ~ 1, 사각형 끌기 선택).
+    pub fn fill_translucent(&self, rect: Rect, color: Rgb, opacity: f32) {
+        let Some(brush) = self.brush(color) else {
+            return;
+        };
+        // SAFETY: 살아 있는 붓의 불투명도만 바꿨다가 되돌린다.
+        unsafe { brush.SetOpacity(opacity) };
+        self.fill(rect, color);
+        // SAFETY: 위와 같음.
+        unsafe { brush.SetOpacity(1.0) };
+    }
+
     /// 1 픽셀 테두리 (포커스 표시).
     pub fn outline(&self, rect: Rect, color: Rgb) {
         let Rect {

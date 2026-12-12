@@ -215,6 +215,20 @@ pub(super) enum Drag {
     },
     /// 열 세로 스크롤 손잡이 (`grab` = 손잡이 위쪽에서 누른 곳까지).
     Thumb { column: ColumnId, grab: i32 },
+    /// 사각형 끌기 선택 (FR-61). 세로 위치는 열 내용 좌표 (스크롤 포함), 가로는 창 좌표.
+    Marquee {
+        /// 시작한 열 번호 · 열.
+        column: usize,
+        id: ColumnId,
+        start_x: i32,
+        start_y: i32,
+        x: i32,
+        y: i32,
+        /// Ctrl = 시작 전 선택에 뒤집어 더함.
+        base: Option<Vec<ItemId>>,
+        /// 마지막으로 보낸 선택.
+        sent: Vec<ItemId>,
+    },
 }
 
 /// 끌기 · 놓기 화면 상태 (UI 스레드).

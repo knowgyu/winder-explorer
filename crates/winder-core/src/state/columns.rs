@@ -653,6 +653,33 @@ pub(super) fn clear(state: &mut WindowState, pane: PaneId, k: usize, fx: &mut Ve
     reconcile_right(state, index, k, fx);
 }
 
+/// 사각형 끌기 선택 (FR-61): 그 열 선택 = `items` (표시 순서, 열에 없는 항목 무시) + 활성 + 오른쪽 열 맞춤.
+/// 기준 = 첫 항목, 초점 = 마지막 항목. 빈 목록 = 선택 해제.
+pub(super) fn select_marquee(
+    state: &mut WindowState,
+    pane: PaneId,
+    k: usize,
+    items: &[ItemId],
+    fx: &mut Vec<Effect>,
+) {
+    let Some(index) = column_pane(state, pane) else {
+        return;
+    };
+    let order = visible_ids(state, index, k);
+    let wanted: std::collections::HashSet<&ItemId> = items.iter().collect();
+    let picked: Vec<ItemId> = order.into_iter().filter(|id| wanted.contains(id)).collect();
+    let Some(column) = model_mut(state, index).and_then(|m| m.columns.get_mut(k)) else {
+        return;
+    };
+    column.selection = ColumnSelection {
+        anchor: picked.first().cloned(),
+        focus: picked.last().cloned(),
+        items: picked,
+    };
+    set_active(state, index, k, fx);
+    reconcile_right(state, index, k, fx);
+}
+
 /// 활성 열 전체 선택 (Ctrl+A, 표시 순서).
 pub(super) fn select_all(state: &mut WindowState, pane: PaneId, fx: &mut Vec<Effect>) {
     let Some(index) = column_pane(state, pane) else {

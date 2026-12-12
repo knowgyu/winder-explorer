@@ -1013,6 +1013,15 @@ pub enum Command {
     },
     /// 활성 열 전체 선택 (Ctrl+A).
     ColumnSelectAll(PaneId),
+    /// 사각형 끌기 선택 (FR-61): 그 열 선택 = `items` (표시 순서로 정렬, 열에 없는 항목 무시) + 활성.
+    ColumnSelectItems {
+        /// pane.
+        pane: PaneId,
+        /// 열 번호.
+        column: usize,
+        /// 선택할 항목.
+        items: Vec<ItemId>,
+    },
     /// 열 너비 (DIP, BR-C-24). `all` = Shift+드래그 (모든 열 + 기본 너비).
     ColumnResize {
         /// pane.
@@ -1447,6 +1456,11 @@ pub fn reduce(state: &mut WindowState, command: Command) -> Vec<Effect> {
             columns::type_ahead_key(state, pane, ch, now, &mut fx);
         }
         Command::ColumnSelectAll(pane) => columns::select_all(state, pane, &mut fx),
+        Command::ColumnSelectItems {
+            pane,
+            column,
+            items,
+        } => columns::select_marquee(state, pane, column, &items, &mut fx),
         Command::ColumnResize {
             pane,
             column,

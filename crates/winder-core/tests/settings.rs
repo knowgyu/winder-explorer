@@ -60,7 +60,7 @@ fn custom_settings_round_trip() {
         &mut s.keys,
         KeyAction::Refresh,
         0,
-        Some(KeyChord::ctrl(KeyCode::Letter('R'))),
+        Some(KeyChord::ctrl_shift(KeyCode::Letter('R'))),
     );
     let report = Settings::from_toml(&s.to_toml());
     assert_eq!(report.settings, s);
@@ -178,11 +178,11 @@ fn override_replaces_and_clears_keys() {
         &mut keys,
         KeyAction::Refresh,
         0,
-        Some(KeyChord::ctrl(KeyCode::Letter('R'))),
+        Some(KeyChord::ctrl_shift(KeyCode::Letter('R'))),
     );
     let keymap = keymap_with(&keys);
     assert_eq!(
-        keymap.resolve(KeyChord::ctrl(KeyCode::Letter('R')), KeyContext::View),
+        keymap.resolve(KeyChord::ctrl_shift(KeyCode::Letter('R')), KeyContext::View),
         Some(KeyAction::Refresh)
     );
     assert_eq!(

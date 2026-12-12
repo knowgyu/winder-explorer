@@ -389,6 +389,8 @@ pub fn default_keymap() -> Keymap {
             KeyAction::FocusSearch,
         ),
         bind(KeyChord::plain(Function(5)), global(), KeyAction::Refresh),
+        // FR-62: Ctrl+R = 새로 고침 (탐색기와 같음).
+        bind(KeyChord::ctrl(Letter('R')), global(), KeyAction::Refresh),
         bind(
             KeyChord::plain(Escape),
             vec![KeyContext::View, KeyContext::Column, KeyContext::AddressBar],
