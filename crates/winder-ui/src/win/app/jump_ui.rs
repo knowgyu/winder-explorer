@@ -22,6 +22,11 @@ struct Jump {
     index: JumpIndex,
     known: Vec<(String, String)>,
     drives: Vec<String>,
+    /// Windows 빠른 액세스 고정 폴더 (경로, 이름). 읽지 못했으면 None (U17 FR-57).
+    pinned: Option<Vec<(String, String)>>,
+    /// 빠른 액세스 다시 읽는 중 · 마지막 읽기 시작 시각.
+    pins_loading: bool,
+    pins_at: Option<Instant>,
     /// pane 마다 마지막으로 기록한 경로 (같은 위치 반복 기록 방지).
     seen: BTreeMap<PaneId, String>,
     dirty: bool,
@@ -38,6 +43,7 @@ pub(crate) struct JumpData {
     index: JumpIndex,
     known: Vec<(String, String)>,
     drives: Vec<String>,
+    pinned: Option<Vec<(String, String)>>,
 }
 
 fn now() -> u64 {
@@ -60,10 +66,12 @@ pub(crate) fn startup(inner: &Inner) {
             .map(|k| (k.path, k.name))
             .collect();
         let drives = winder_shell::known::drive_roots();
+        let pinned = read_pins();
         sender.send(UiEvent::JumpData(Box::new(JumpData {
             index,
             known,
             drives,
+            pinned,
         })));
     });
 }
@@ -77,7 +85,84 @@ pub(crate) fn loaded(data: JumpData) {
         j.index = index;
         j.known = data.known;
         j.drives = data.drives;
+        j.pinned = data.pinned;
     });
+}
+
+/// 보조 스레드: 빠른 액세스 고정 폴더 읽기 (실패 = None, 기존 표시로 대체).
+fn read_pins() -> Option<Vec<(String, String)>> {
+    match winder_shell::quick_access::pinned_folders() {
+        Ok(list) => Some(list.into_iter().map(|p| (p.path, p.name)).collect()),
+        Err(error) => {
+            log_warn!(
+                "빠른 액세스 고정 목록을 읽지 못했습니다: {}",
+                error.summary()
+            );
+            None
+        }
+    }
+}
+
+/// 빠른 액세스 다시 읽기 간격 (창 활성화가 잦아도 이 간격 안에서는 1번).
+const PINS_EVERY: Duration = Duration::from_secs(2);
+
+/// 창 활성화: 탐색기에서 바꾼 고정을 반영하려고 빠른 액세스를 다시 읽는다 (FR-58).
+pub(crate) fn refresh_pins(inner: &Inner) {
+    let start = JUMP.with(|j| {
+        let mut j = j.borrow_mut();
+        let due = j.pins_at.is_none_or(|at| at.elapsed() >= PINS_EVERY);
+        if j.pins_loading || !due {
+            return false;
+        }
+        j.pins_loading = true;
+        j.pins_at = Some(Instant::now());
+        true
+    });
+    if start {
+        let sender = inner.sender.clone();
+        spawn_helper("winder-pins-load", move || {
+            sender.send(UiEvent::PinnedFolders(read_pins()));
+        });
+    }
+}
+
+/// 빠른 액세스에 고정 · 해제한 뒤 다시 읽는다 (FR-58).
+pub(crate) fn set_quick_access_pin(inner: &Inner, path: String, pin: bool) {
+    JUMP.with(|j| j.borrow_mut().pins_loading = true);
+    let sender = inner.sender.clone();
+    spawn_helper("winder-pins-set", move || {
+        if let Err(error) = winder_shell::quick_access::set_pinned(&path, pin) {
+            log_warn!("빠른 액세스 고정 바꾸기 실패 ({path}): {}", error.summary());
+        }
+        sender.send(UiEvent::PinnedFolders(read_pins()));
+    });
+}
+
+/// 빠른 액세스 읽기 결과 반영.
+pub(crate) fn pins_loaded(pinned: Option<Vec<(String, String)>>) {
+    JUMP.with(|j| {
+        let mut j = j.borrow_mut();
+        j.pins_loading = false;
+        if pinned.is_some() {
+            j.pinned = pinned;
+        }
+    });
+}
+
+/// 빠른 액세스 고정 폴더 (경로, 이름). 읽지 못했으면 None.
+pub(crate) fn quick_access_pins() -> Option<Vec<(String, String)>> {
+    JUMP.with(|j| j.borrow().pinned.clone())
+}
+
+/// 고정 여부 = Winder 고정 목록 또는 빠른 액세스 고정 (FR-57).
+pub(crate) fn is_pinned(sidebar: &winder_core::sidebar::SidebarSetting, path: &str) -> bool {
+    sidebar.is_pinned(path)
+        || JUMP.with(|j| {
+            j.borrow().pinned.as_ref().is_some_and(|list| {
+                list.iter()
+                    .any(|(p, _)| winder_core::jump::same_path(p, path))
+            })
+        })
 }
 
 /// 알려진 폴더 (경로, 표시 이름). 아직 읽지 못했으면 빈 목록 (U14 사이드바 고정 영역).
@@ -170,9 +255,15 @@ fn save(wait: bool) {
 
 /// Ctrl+P: 후보를 모아 창을 연다.
 pub(crate) fn open(inner: &Inner) {
-    let pins = inner.state.borrow().settings.sidebar.pins.clone();
+    let mut pins = inner.state.borrow().settings.sidebar.pins.clone();
     let list = JUMP.with(|j| {
         let j = j.borrow();
+        // 빠른 액세스 고정 폴더도 고정 후보 (FR-59).
+        for (path, _) in j.pinned.iter().flatten() {
+            if !pins.iter().any(|p| winder_core::jump::same_path(p, path)) {
+                pins.push(path.clone());
+            }
+        }
         candidates(&j.index, &pins, &j.known, &j.drives, now())
     });
     quick_jump::open(inner.hwnd.get(), inner.dpi(), inner.palette(), list);

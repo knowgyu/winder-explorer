@@ -55,6 +55,7 @@ pub mod pidl;
 pub mod preview;
 pub mod preview_info;
 pub mod probe;
+pub mod quick_access;
 pub mod recycle;
 pub mod registry;
 pub mod search;

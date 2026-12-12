@@ -2596,3 +2596,78 @@ Winder같은거 어때"
 **Context**: 유지보수 릴리스 (K-C3-06 일부 해결)
 
 ---
+
+## v0.3.2 게시 확인
+**Timestamp**: 2026-12-11T15:33:00Z
+**User Input**: (hook 기록 2026-12-11T15:19:22Z)
+**AI Response**: "공개 Release v0.3.2 실행 성공, 받은 exe SHA-256 일치 · 제품 버전 0.3.2 · 실행 확인 → Latest 게시"
+**Context**: 유지보수 릴리스 완료
+
+---
+## 사용자 입력 (hook 자동 기록)
+**Timestamp**: 2026-12-12T10:09:26Z
+**User Input**: "음 어때? 뭘 한거지? 0.2.0다음에 뭐한건지 기억이안나네"
+**Context**: COMPLETED (3 사이클, v0.3.0 게시) · UserPromptSubmit hook
+
+---
+
+## 사용자 입력 (hook 자동 기록)
+**Timestamp**: 2026-12-12T10:10:49Z
+**User Input**: "그.. 좌측 사이드바에서 기본이 바탕화면 다운로드 문서 사진 음악 동영상인데, 뭐 내가 즐겨찾기 내지는 뭐 알아서 Recent 떠주는건 없나?"
+**Context**: COMPLETED (3 사이클, v0.3.0 게시) · UserPromptSubmit hook
+
+---
+
+
+## 사이드바 즐겨찾기 · 최근 폴더 문의
+**Timestamp**: 2026-12-12T10:10:49Z
+**User Input**: (hook 기록 2026-12-12T10:10:49Z)
+**AI Response**: "고정 (즐겨찾기) = 있음 (이동 단추 줄 핀 단추, 고정 영역 우클릭 = 고정 해제). 최근 폴더 = 방문 기록 (빈도 · 최근 점수) 은 이미 저장되지만 Ctrl+P 에만 보이고 사이드바에는 없음. 사이드바 '최근' 영역 추가 · Windows 빠른 액세스 고정 항목 가져오기 제안, 진행 여부 질문"
+**Context**: 3 사이클 이후 피드백 문의 (작업 변경 없음)
+
+---
+## 사용자 입력 (hook 자동 기록)
+**Timestamp**: 2026-12-12T10:13:05Z
+**User Input**: "음 사이드바에 최근이 뜨진 않더라도, 즐겨찾기해도 좌측에 안 떠서 그래. 오히려 핀고정해도 그 기본 익스플로러에는 ㅁ붙는데 여기엔 안보여서"
+**Context**: COMPLETED (3 사이클, v0.3.0 게시) · UserPromptSubmit hook
+
+---
+
+## 사용자 입력 (hook 자동 기록)
+**Timestamp**: 2026-12-12T10:13:31Z
+**User Input**: "ai dlc 안해도 되나?"
+**Context**: COMPLETED (3 사이클, v0.3.0 게시) · UserPromptSubmit hook
+
+---
+
+
+## 빠른 액세스 고정 동기화 요청 · AI-DLC 적용 문의
+**Timestamp**: 2026-12-12T10:13:31Z
+**User Input**: (hook 기록 2026-12-12T10:13:05Z) / (hook 기록 2026-12-12T10:13:31Z)
+**AI Response**: "원인 = 사이드바 고정 영역이 Winder 자체 목록 + 기본 6개만 표시, 탐색기 빠른 액세스 고정 항목 (shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}, System.Home.IsPinned) 은 읽지 않음 (2 사이클 Q9 결정). 읽기 가능 확인 (사용자 고정 WSL 폴더 2개 포함). 코드 변경 전 중단. 2 사이클 Q9 결정을 뒤집는 요구 변경이라 최소 깊이 4 사이클 (Requirements minimal → Code Generation → Build and Test → 게시) 권장, 진행 방식 질문"
+**Context**: 3 사이클 이후 피드백, 작업 방식 결정 대기 (코드 변경 없음)
+
+---
+## 사용자 입력 (hook 자동 기록)
+**Timestamp**: 2026-12-12T10:15:24Z
+**User Input**: "Light cycle 4"
+**Context**: COMPLETED (3 사이클, v0.3.0 게시) · UserPromptSubmit hook
+
+---
+
+
+## 4 사이클 시작 (Light) - Requirements · Workflow Planning
+**Timestamp**: 2026-12-12T10:15:24Z
+**User Input**: (hook 기록 2026-12-12T10:15:24Z)
+**AI Response**: "가벼운 4 사이클 시작 (추천값 위임). 3 사이클 상태 보관 (aidlc-state-cycle3.md). 요구사항 FR-57 ~ 59 (minimal), 실행 계획 = Code Generation · Build and Test · Deployment 만 EXECUTE, unit U17 quick-access-pins 계획 작성"
+**Context**: INCEPTION (minimal) → CONSTRUCTION Code Generation
+
+---
+
+## 4 사이클 Code Generation · Build and Test (U17)
+**Timestamp**: 2026-12-12T10:15:24Z
+**User Input**: (hook 기록 2026-12-12T10:15:24Z)
+**AI Response**: "U17 구현: shell quick_access.rs (빠른 액세스 고정 읽기 · pintohome · unpinfromhome), ui jump_ui · sidebar_ui · app (활성화 때 다시 읽기, 고정 영역 = 빠른 액세스, 고정 단추 동기화, Ctrl+P 후보). 문자열 표 규칙 위반 2건 (동사 설명 리터럴) 수정. check.ps1 통과 753/0/5, 왕복 시험 통과 (빠른 액세스 복원), 화면 캡처로 WSL 고정 2개 표시 · 외부 고정/해제 반영 확인. 0.3.3 으로 올려 게시"
+**Context**: CONSTRUCTION Code Generation · Build and Test → OPERATIONS Deployment
+
+---

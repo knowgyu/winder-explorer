@@ -83,13 +83,19 @@ pub(crate) fn toggle_pin(inner: &Inner, path: Option<String>) {
     let Some(path) = path else {
         return;
     };
-    save(inner, |s| {
-        if s.is_pinned(&path) {
-            s.unpin(&path)
-        } else {
-            s.pin(&path)
-        }
+    // 고정 여부 = Winder 목록 또는 빠른 액세스. 바꿀 때는 양쪽을 함께 바꾼다 (U17 FR-58).
+    // 빠른 액세스를 읽을 수 있으면 그쪽이 기준 (탐색기에서 해제하면 Winder 에서도 사라지게): 고정은 빠른
+    // 액세스에만, 해제는 양쪽에서. 읽지 못하면 Winder 목록만 쓴다.
+    let pinned = super::jump_ui::is_pinned(&sidebar(inner), &path);
+    let quick = super::jump_ui::quick_access_pins().is_some();
+    save(inner, |s| match (pinned, quick) {
+        (true, _) => s.unpin(&path),
+        (false, false) => s.pin(&path),
+        (false, true) => false,
     });
+    if quick {
+        super::jump_ui::set_quick_access_pin(inner, path, !pinned);
+    }
 }
 
 /// 설정 ↔ 화면 맞추기 (명령 처리 뒤 매번, 바뀐 것만).
@@ -280,10 +286,13 @@ fn top_rows(inner: &Inner) -> Vec<crate::win::sidebar_top::Row> {
     use crate::win::sidebar_top::{Row, glyph_for};
     use winder_core::jump::{leaf_name, same_path};
     let pins = sidebar(inner).pins;
-    let mut rows: Vec<Row> = super::jump_ui::known()
+    // 빠른 액세스를 읽었으면 탐색기와 같은 고정 목록 (U17 FR-57), 아니면 알려진 폴더 6개.
+    let quick = super::jump_ui::quick_access_pins();
+    let base = quick.clone().unwrap_or_else(super::jump_ui::known);
+    let mut rows: Vec<Row> = base
         .into_iter()
         .map(|(path, name)| Row {
-            pinned: pins.iter().any(|p| same_path(p, &path)),
+            pinned: quick.is_some() || pins.iter().any(|p| same_path(p, &path)),
             glyph: glyph_for(&path),
             path,
             name,

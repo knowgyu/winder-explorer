@@ -100,6 +100,8 @@ pub(crate) enum UiEvent {
     },
     /// 빠른 이동 기록 · 알려진 폴더 · 드라이브 읽기 결과 (U12).
     JumpData(Box<app::jump_ui::JumpData>),
+    /// 빠른 액세스 고정 폴더 다시 읽은 결과 (U17, 실패 = None).
+    PinnedFolders(Option<Vec<(String, String)>>),
     /// 빠른 이동에서 고른 경로 확인 결과 (U12).
     JumpChosen {
         /// 경로.

@@ -1673,6 +1673,7 @@ fn main_message(inner: &Inner, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 default_proc(hwnd, msg, wparam, lparam)
             } else {
                 restore_focus(inner);
+                jump_ui::refresh_pins(inner);
                 LRESULT(0)
             }
         }
@@ -2006,6 +2007,12 @@ fn handle_event(inner: &Inner, event: UiEvent) {
         UiEvent::JumpData(data) => {
             jump_ui::loaded(*data);
             sidebar_ui::refresh_top(inner);
+            render(inner);
+        }
+        UiEvent::PinnedFolders(pinned) => {
+            jump_ui::pins_loaded(pinned);
+            sidebar_ui::refresh_top(inner);
+            render(inner);
         }
         UiEvent::JumpChosen {
             path,
@@ -3358,7 +3365,7 @@ fn render_input(inner: &Inner) {
                     pinnable: path.is_some(),
                     pinned: path
                         .as_deref()
-                        .is_some_and(|x| state.settings.sidebar.is_pinned(x)),
+                        .is_some_and(|x| jump_ui::is_pinned(&state.settings.sidebar, x)),
                 };
                 (p.id, nav, AddressView::of(p), SearchView::of(p))
             })

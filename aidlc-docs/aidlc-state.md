@@ -2,16 +2,16 @@
 
 ## Project Information
 - **Project Type**: Brownfield
-- **Cycle**: 3 (Windows 11 탐색기형 사이드바, 디자인 · 테마, 탭, 빠른 이동, 설정 창 · 명령 모음 정돈). 이전 상태 = `aidlc-docs/aidlc-state-cycle1.md` (v0.1.0), `aidlc-docs/aidlc-state-cycle2.md` (v0.2.1)
-- **Start Date**: 2026-12-11T09:46:33Z
-- **Current Stage**: COMPLETED (3 사이클, v0.3.0 게시)
+- **Cycle**: 4 (light: 사이드바 고정 영역 = 탐색기 빠른 액세스 고정 목록과 동기화). 이전 상태 = `aidlc-docs/aidlc-state-cycle1.md` (v0.1.0), `aidlc-state-cycle2.md` (v0.2.1), `aidlc-state-cycle3.md` (v0.3.2)
+- **Start Date**: 2026-12-12T10:15:24Z
+- **Current Stage**: OPERATIONS - Deployment Pipeline (v0.3.3)
 
 ## Workspace State
 - **Existing Code**: Yes
-- **Programming Languages**: Rust (edition 2024, toolchain 1.95), PowerShell (tools/)
+- **Programming Languages**: Rust (edition 2024), PowerShell (tools/)
 - **Build System**: Cargo workspace (crates 4개), GitHub Actions (ci.yml, release.yml)
-- **Project Structure**: Monolith (데스크톱 앱 1개, crate 4개: winder-core 29,671 줄 · winder-shell 14,631 줄 · winder-ui 27,375 줄 · winder-app 9,754 줄)
-- **Reverse Engineering Needed**: No (1 · 2 사이클 설계 · 코드 요약 산출물로 대체 제안)
+- **Project Structure**: Monolith (데스크톱 앱 1개)
+- **Reverse Engineering Needed**: No
 - **Workspace Root**: C:\Users\knowgyu\Desktop\AI Essential 3rd\실습코드 1207\self-pjt
 
 ## Code Location Rules
@@ -19,33 +19,27 @@
 - **Documentation**: aidlc-docs/ only
 - **Structure patterns**: See code-generation.md Critical Rules
 
+## Extension Configuration
+| Extension | Enabled | Decided At |
+| --- | --- | --- |
+| Security Baseline | No | 1 사이클 Requirements Analysis (유지) |
+| Property-Based Testing | Partial | 1 사이클 Requirements Analysis (유지) |
+
 ## Stage Progress
 
 ### INCEPTION PHASE
-- [x] Workspace Detection - COMPLETED (Brownfield, 승인 + 일괄 위임 2026-12-11T09:47:17Z)
-- [x] Reverse Engineering - SKIP (1 · 2 사이클 산출물로 대체)
-- [x] Requirements Analysis - COMPLETED (일괄 위임, 모두 추천값, `requirements/cycle3/`)
-- [x] User Stories - COMPLETED (간이, US-53 ~ 60)
-- [x] Workflow Planning - COMPLETED (`inception/plans/cycle3-execution-plan.md`)
-- [x] Application Design - COMPLETED (minimal, `application-design/cycle3/`)
-- [x] Units Generation - COMPLETED (U11 ~ U16)
+- [x] Workspace Detection - COMPLETED (3 사이클 결과 재사용, 사용자 'Light cycle 4' 2026-12-12T10:15:24Z)
+- [x] Reverse Engineering - SKIP (기존 산출물)
+- [x] Requirements Analysis - COMPLETED (minimal, 추천값 위임, `requirements/cycle4/`)
+- [x] User Stories - SKIP (기존 US-57 사이드바 고정 영역 안의 변경)
+- [x] Workflow Planning - COMPLETED (minimal, 요구사항 문서 3절)
+- [x] Application Design - SKIP (기존 컴포넌트 경계 안)
+- [x] Units Generation - SKIP (단일 unit U17)
 
 ### CONSTRUCTION PHASE
-- [x] U11 column-depth - COMPLETED (Functional Design 간이 + Code Generation)
-- [x] U12 quick-jump (Code Generation, 위임 추천값)
-- [x] U13 theme (Code Generation, 위임 추천값)
-- [x] U14 sidebar-v3 (Code Generation, 위임 추천값)
-- [x] U15 tabs (Code Generation, 위임 추천값)
-- [x] U16 polish (Code Generation, 위임 추천값)
-- NFR Requirements · NFR Design · Infrastructure Design = SKIP (실행 계획 2절)
-- [x] Build and Test - COMPLETED (3 사이클, 위임 추천값)
+- [x] U17 quick-access-pins - COMPLETED (Code Generation, 위임 추천값)
+- Functional Design · NFR Requirements · NFR Design · Infrastructure Design = SKIP (단순 연동, 새 NFR 없음)
+- [x] Build and Test - COMPLETED (check.ps1 · 왕복 · 화면 캡처)
 
 ### OPERATIONS PHASE
-- [ ] Deployment Pipeline (기존 release.yml · publish-public.ps1 사용)
-
-## Extension Configuration
-| Extension | Enabled | Decided At |
-|---|---|---|
-| Security Baseline | No | Requirements Analysis (3 사이클, Q14-B) |
-| Resiliency Baseline | No | Requirements Analysis (3 사이클, Q15-B) |
-| Property-Based Testing | Yes (Partial: PBT-02, 03, 07, 08, 09 강제) | Requirements Analysis (3 사이클, Q16-B) |
+- [ ] Deployment Pipeline (기존 release.yml · publish-public.ps1, v0.3.3)
