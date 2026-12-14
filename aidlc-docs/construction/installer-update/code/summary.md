@@ -23,3 +23,10 @@
 - v0.4.0 게시 뒤 확인: `releases/latest/download/winder-update.txt` 가 GitHub 캐시 때문에 Accept 헤더 없는 요청 (WinHTTP) 에 이전 Release (v0.3.6) 로 리디렉션되어 404
 - 수정: GitHub API (`/repos/.../releases/latest`) 로 최신 태그를 먼저 읽고 `releases/download/v<버전>/winder-update.txt` 를 직접 받음 (`tag_from_release_json`, 시험 추가)
 - 실제 통신 시험 `crates/winder-shell/tests/updater_net.rs` (기본 건너뜀, `--ignored` 로 실행): API → 정보 파일 → 실행 파일 받기 · 해시 확인 통과
+
+## v0.4.2 - 배너 닫은 뒤 화면 깨짐 수정
+
+- 증상 (사용자 보고): 위쪽 배너를 닫으면 화면 일부가 깨져 보이고, 새로 고침으로는 안 고쳐지며 새 탭에서만 정상
+- 원인: 배너 줄 수가 바뀌면 그 아래 자식 창 (명령 모음 · 셸 보기 · 트리) 이 위로 옮겨지는데, 주 창만 다시 그려 이전 위치의 그림 (예: 명령 모음 "보기" 조각) 이 이동 단추 위에 남음
+- 수정: 배너 줄 수가 바뀌어 다시 배치할 때 자식 창까지 다시 그림 (`render` → `redraw_all`)
+- 확인: v0.4.1 은 배너를 닫은 뒤 실제 화면 캡처에서 잔상 재현, 수정 빌드는 같은 조작에서 잔상 없음. check.ps1 통과

@@ -2499,6 +2499,8 @@ fn render_once(inner: &Inner) {
     let first = previous.is_none();
     // U4 (C12): 오른쪽 패널 켜기 · 끄기 · 폭 = pane 영역이 바뀜.
     let mut relayout = first || previous.as_ref().is_some_and(|p| p.side != snapshot.side);
+    // 배너 줄 수가 바뀌면 그 아래 자식 창 (셸 보기 · 칼럼뷰 · 트리) 이 위아래로 옮겨진다.
+    let mut banner_resized = false;
 
     if first || previous.as_ref().is_some_and(|p| p.title != snapshot.title) {
         set_text(inner.hwnd.get(), &format!("Winder - {}", snapshot.title));
@@ -2530,7 +2532,8 @@ fn render_once(inner: &Inner) {
         relayout |= *inner.banner_actions.borrow() != actions;
         inner.banner_actions.replace(actions);
         let old = inner.banner_rows.replace(rows.clone());
-        relayout |= old.len() != rows.len();
+        banner_resized = old.len() != rows.len();
+        relayout |= banner_resized;
         if let Some(banner) = inner.banner.borrow().clone() {
             banner.set_labels(&labels);
             // SAFETY: 우리 배너 창 전체를 다시 그리게 한다.
@@ -2551,6 +2554,10 @@ fn render_once(inner: &Inner) {
     relayout |= update_strip_texts(inner);
     if relayout {
         layout(inner);
+    }
+    if banner_resized && !first {
+        // 옮겨진 자식 창이 이전 위치의 그림을 남기므로 (배너를 닫은 뒤 화면 깨짐) 자식까지 다시 그린다.
+        redraw_all(inner);
     }
     refresh_status(inner);
 }
