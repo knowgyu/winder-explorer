@@ -4,7 +4,7 @@
 검사를 통과하면 공개용 작성자로 커밋 · 태그한다. push 는 -Push 를 줄 때만 한다.
 
 .DESCRIPTION
-- 과정 자료 = .aidlc-rule-details/, .claude/, CLAUDE.md (공개 저장소에 넣지 않음)
+- 과정 자료 = .aidlc-rule-details/, .claude/, CLAUDE.md, aidlc-docs/private/ (개발 저장소 전용 기록), 공개 저장소에 넣지 않음
 - 검사 (하나라도 걸리면 중단, 커밋 없음):
   1. 과정 자료 경로가 남아 있음
   2. 개인 정보 문자열: 개발 저장소 커밋 작성자 이메일 (noreply 제외) + tools/publish-public.local.txt
@@ -28,7 +28,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$Excluded = @('.aidlc-rule-details', '.claude', 'CLAUDE.md')
+$Excluded = @('.aidlc-rule-details', '.claude', 'CLAUDE.md', 'aidlc-docs/private')
 $SecretPatterns = @(
     'ghp_[A-Za-z0-9]{30,}',
     'github_pat_[A-Za-z0-9_]{30,}',

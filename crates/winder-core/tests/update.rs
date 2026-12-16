@@ -1,8 +1,9 @@
 //! 자동 업데이트 판단 시험 (U20, FR-63 ~ 66).
 
 use winder_core::update::{
-    CHECK_INTERVAL_SECS, Manifest, Pending, Version, check_due, is_newer, latest_release_api_url,
-    manifest_url, tag_from_release_json,
+    CHECK_HOURS, CHECK_INTERVAL_SECS, Manifest, Pending, Version, check_due, is_newer,
+    latest_release_api_url, latest_release_page_url, manifest_url, tag_from_location,
+    tag_from_release_json,
 };
 
 const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -76,11 +77,52 @@ fn pending_keeps_the_exe_path() {
 }
 
 #[test]
-fn check_is_due_once_a_day() {
-    assert!(check_due(None, 100));
-    assert!(!check_due(Some(100), 100 + CHECK_INTERVAL_SECS - 1));
-    assert!(check_due(Some(100), 100 + CHECK_INTERVAL_SECS));
-    assert!(check_due(Some(500), 100), "clock went back");
+fn check_is_due_every_two_hours_in_working_hours() {
+    const NOON: u32 = 12;
+    assert_eq!(CHECK_INTERVAL_SECS, 2 * 60 * 60);
+    assert!(check_due(None, 100, NOON));
+    assert!(!check_due(Some(100), 100 + CHECK_INTERVAL_SECS - 1, NOON));
+    assert!(check_due(Some(100), 100 + CHECK_INTERVAL_SECS, NOON));
+    assert!(check_due(Some(500), 100, NOON), "clock went back");
+}
+
+#[test]
+fn check_waits_outside_8_to_18() {
+    assert_eq!(CHECK_HOURS, 8..18);
+    for hour in [0, 3, 7, 18, 19, 23] {
+        assert!(!check_due(None, 100, hour), "{hour}h");
+        assert!(
+            !check_due(Some(0), 10 * CHECK_INTERVAL_SECS, hour),
+            "{hour}h"
+        );
+    }
+    for hour in [8, 13, 17] {
+        assert!(check_due(None, 100, hour), "{hour}h");
+    }
+}
+
+#[test]
+fn tag_is_read_from_the_latest_redirect() {
+    assert_eq!(
+        latest_release_page_url(),
+        "https://github.com/knowgyu/winder-explorer/releases/latest"
+    );
+    let v = Version::parse("0.4.3");
+    let base = "https://github.com/knowgyu/winder-explorer/releases/tag/v0.4.3";
+    assert_eq!(tag_from_location(base), v);
+    assert_eq!(tag_from_location(&format!("{base}?x=1")), v);
+    assert_eq!(tag_from_location(&format!("{base}#notes")), v);
+    assert_eq!(
+        tag_from_location("/knowgyu/winder-explorer/releases/tag/0.4.3"),
+        v
+    );
+    // 릴리스가 없으면 GitHub 는 목록 페이지로 보낸다.
+    assert_eq!(
+        tag_from_location("https://github.com/knowgyu/winder-explorer/releases"),
+        None
+    );
+    assert_eq!(tag_from_location(".../releases/tag/nightly"), None);
+    assert_eq!(tag_from_location(".../releases/tag/"), None);
 }
 
 #[test]

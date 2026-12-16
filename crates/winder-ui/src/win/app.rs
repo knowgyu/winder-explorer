@@ -168,6 +168,10 @@ use windows::Win32::UI::WindowsAndMessaging as u;
 const TIMER_HEARTBEAT: usize = 1;
 /// 상태 표시줄 갱신 (항목 수 · UI 최대값).
 const TIMER_STATUS: usize = 2;
+/// 자동 업데이트 다시 확인 (U20): 창이 열려 있는 동안 이 간격으로 [`start_update_check`] (주기 · 시간대 판단은
+/// `updater::due`).
+const TIMER_UPDATE_CHECK: usize = 3;
+const UPDATE_CHECK_POLL_MS: u32 = 10 * 60 * 1000;
 /// pane 이동 대기 표시 기한 (pane n = 이 값 + n, BR-F-83).
 const TIMER_NAV_SLOW_FIRST: usize = 10;
 const STATUS_INTERVAL_MS: u32 = 1000;
@@ -1442,8 +1446,11 @@ fn after_first_frame(inner: &Inner) {
     }
     start_update_check(inner);
     let hwnd = inner.hwnd.get();
-    // SAFETY: 우리 주 창의 상태 표시줄 갱신 타이머.
-    unsafe { SetTimer(Some(hwnd), TIMER_STATUS, STATUS_INTERVAL_MS, None) };
+    // SAFETY: 우리 주 창의 상태 표시줄 갱신 · 업데이트 다시 확인 타이머.
+    unsafe {
+        SetTimer(Some(hwnd), TIMER_STATUS, STATUS_INTERVAL_MS, None);
+        SetTimer(Some(hwnd), TIMER_UPDATE_CHECK, UPDATE_CHECK_POLL_MS, None);
+    }
     refresh_status(inner);
     input_after_first_frame(inner);
     u3_after_first_frame(inner);
@@ -1708,6 +1715,7 @@ fn on_timer(inner: &Inner, id: usize) {
     match id {
         TIMER_HEARTBEAT => inner.watchdog.borrow_mut().heartbeat(Instant::now()),
         TIMER_STATUS => refresh_status(inner),
+        TIMER_UPDATE_CHECK => start_update_check(inner),
         TIMER_TREE_FOLLOW => {
             if let Some(tree) = inner.tree() {
                 tree.tree_changed();
@@ -2894,6 +2902,7 @@ fn teardown(inner: &Inner) {
     unsafe {
         let _ = KillTimer(Some(hwnd), TIMER_HEARTBEAT);
         let _ = KillTimer(Some(hwnd), TIMER_STATUS);
+        let _ = KillTimer(Some(hwnd), TIMER_UPDATE_CHECK);
         let _ = KillTimer(Some(hwnd), TIMER_TREE_FOLLOW);
         for pane in 0..4usize {
             let _ = KillTimer(Some(hwnd), TIMER_NAV_SLOW_FIRST + pane);
@@ -3978,7 +3987,8 @@ fn write_display_option(inner: &Inner, option: DisplayOption, value: bool) {
 }
 
 /// `Effect::LaunchNewWindow` (BR-N-54): 위치의 파싱 이름을 인수 1개로 새 프로세스 (없으면 인수 없이).
-/// U20 (FR-63 · 65): 자동 업데이트를 켰고 마지막 확인에서 하루가 지났으면 작업 스레드에서 확인 · 받기.
+/// U20 (FR-63 · 65): 자동 업데이트를 켰고 확인할 때 (08 ~ 18시, 마지막 확인에서 2시간) 면 작업 스레드에서
+/// 확인 · 받기. 첫 프레임 뒤 1회 + [`TIMER_UPDATE_CHECK`] 마다.
 fn start_update_check(inner: &Inner) {
     if !inner.state.borrow().settings.general.auto_update || !winder_shell::updater::due() {
         return;
@@ -3989,7 +3999,7 @@ fn start_update_check(inner: &Inner) {
         move || match winder_shell::updater::check_and_stage(env!("CARGO_PKG_VERSION")) {
             Ok(Some(version)) => sender.send(UiEvent::Command(Command::UpdateReady(version))),
             Ok(None) => log_debug!("새 버전 없음"),
-            Err(error) => log_debug!("업데이트 확인 실패: {error}"),
+            Err(error) => log_warn!("업데이트 확인 실패: {error}"),
         },
     );
 }

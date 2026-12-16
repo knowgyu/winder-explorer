@@ -10,8 +10,10 @@ use std::fmt;
 pub const REPO: &str = "knowgyu/winder-explorer";
 /// 업데이트 정보 파일 이름 (Release 첨부, 버전마다 같은 이름).
 pub const MANIFEST_NAME: &str = "winder-update.txt";
-/// 확인 주기 (초): 하루 1회.
-pub const CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
+/// 확인 주기 (초): 2시간 (창을 오래 열어 둬도 그 안에서 다시 확인).
+pub const CHECK_INTERVAL_SECS: u64 = 2 * 60 * 60;
+/// 확인하는 시간대 (현지 시각, 시작 시 이상 · 끝 시 미만): 08:00 ~ 17:59.
+pub const CHECK_HOURS: std::ops::Range<u32> = 8..18;
 /// 받을 실행 파일 상한 (바이트).
 pub const MAX_EXE_BYTES: usize = 64 * 1024 * 1024;
 /// 업데이트 정보 파일 상한 (바이트).
@@ -113,8 +115,22 @@ impl Manifest {
     }
 }
 
-/// 최신 Release 조회 주소 (GitHub API). `releases/latest/download/...` 는 캐시 때문에 이전 버전을 가리킬 수 있어
-/// 태그를 API 로 먼저 확인한다.
+/// 최신 Release 페이지 주소. 리디렉션 (`Location: .../releases/tag/v0.4.2`) 만 읽어 태그를 얻는다.
+/// API 와 달리 IP 당 호출 한도가 없어 여러 사람이 같은 IP 를 쓰는 곳에서도 막히지 않는다.
+pub fn latest_release_page_url() -> String {
+    format!("https://github.com/{REPO}/releases/latest")
+}
+
+/// 리디렉션 주소 (`https://github.com/<repo>/releases/tag/v0.4.2`) 에서 버전 (형식이 다르면 `None`).
+pub fn tag_from_location(location: &str) -> Option<Version> {
+    let marker = "/releases/tag/";
+    let rest = &location[location.find(marker)? + marker.len()..];
+    let end = rest.find(['?', '#', '/']).unwrap_or(rest.len());
+    Version::parse(&rest[..end])
+}
+
+/// 최신 Release 조회 주소 (GitHub API, 리디렉션을 읽지 못했을 때 대안). `releases/latest/download/...` 는
+/// 캐시 때문에 이전 버전을 가리킬 수 있어 태그를 먼저 확인한다.
 pub fn latest_release_api_url() -> String {
     format!("https://api.github.com/repos/{REPO}/releases/latest")
 }
@@ -140,8 +156,12 @@ pub fn is_newer(current: &str, candidate: Version) -> bool {
     Version::parse(current).is_some_and(|current| candidate > current)
 }
 
-/// 확인할 때인지: 마지막 확인이 없거나 주기가 지났거나 시계가 거꾸로 감.
-pub fn check_due(last_check_secs: Option<u64>, now_secs: u64) -> bool {
+/// 확인할 때인지: 확인 시간대 ([`CHECK_HOURS`], `local_hour` = 현지 시) 안이고, 마지막 확인이 없거나 주기가
+/// 지났거나 시계가 거꾸로 감.
+pub fn check_due(last_check_secs: Option<u64>, now_secs: u64, local_hour: u32) -> bool {
+    if !CHECK_HOURS.contains(&local_hour) {
+        return false;
+    }
     match last_check_secs {
         None => true,
         Some(last) => now_secs < last || now_secs - last >= CHECK_INTERVAL_SECS,

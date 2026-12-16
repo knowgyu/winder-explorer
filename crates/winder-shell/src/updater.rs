@@ -1,8 +1,9 @@
 //! check:worker-module
 //! 자동 업데이트 받기 · 교체 (U20, FR-63 ~ 66). 판단 (버전 · 정보 파일 · 주기) 은 `winder_core::update`.
 //!
-//! - 확인 = 작업 스레드에서 [`check_and_stage`]: 최신 Release 의 `winder-update.txt` → 새 버전이면 실행 파일을
-//!   받아 SHA-256 확인 → `%LOCALAPPDATA%\Winder\update\winder-<버전>.exe` + `pending.txt` (받은 exe 경로 포함)
+//! - 확인 = 작업 스레드에서 [`check_and_stage`]: 최신 태그 (`releases/latest` 리디렉션, 실패하면 API) → 새 버전이면
+//!   그 태그의 `winder-update.txt` → 실행 파일을 받아 SHA-256 확인 → `%LOCALAPPDATA%\Winder\update\winder-<버전>.exe`
+//!   + `pending.txt` (받은 exe 경로 포함). 주기 · 시간대는 [`due`] (창이 열려 있는 동안 화면 계층이 다시 부름)
 //! - 적용 = 시작 직후 [`apply_pending`]: 받은 exe 와 같은 경로로 시작했고 새 버전 · 해시가 맞으면 지금 exe 를
 //!   `winder.exe.old-<pid>` 로 이름을 바꾸고 (실행 중인 파일도 이름은 바꿀 수 있음) 새 파일을 그 자리에 복사한
 //!   뒤 새 exe 경로를 돌려준다 (호출한 쪽이 같은 인수로 다시 실행하고 끝냄). 실패하면 원래 이름으로 되돌린다
@@ -14,16 +15,19 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use winder_core::error::{AppError, AppResult};
 use winder_core::update::{
-    MAX_EXE_BYTES, MAX_MANIFEST_BYTES, Manifest, Pending, check_due, is_newer,
-    latest_release_api_url, manifest_url, tag_from_release_json,
+    MAX_EXE_BYTES, MAX_MANIFEST_BYTES, Manifest, Pending, Version, check_due, is_newer,
+    latest_release_api_url, latest_release_page_url, manifest_url, tag_from_location,
+    tag_from_release_json,
 };
 use windows::Win32::Networking::WinHttp::{
-    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
-    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect,
+    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE,
+    WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_QUERY_FLAG_NUMBER,
+    WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect,
     WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-    WinHttpSendRequest, WinHttpSetTimeouts,
+    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
 };
 use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::core::{HSTRING, PCWSTR};
 
 use crate::{log_info, log_warn, system};
@@ -43,13 +47,35 @@ fn now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// 확인할 때인지 (마지막 확인 기록 기준, 하루 1회).
+/// 확인할 때인지 (마지막 확인 기록 · 현지 시각 기준, 08 ~ 18시 사이 2시간마다).
 pub fn due() -> bool {
     let last = update_dir()
         .ok()
         .and_then(|dir| fs::read_to_string(dir.join(LAST_CHECK_FILE)).ok())
         .and_then(|text| text.trim().parse::<u64>().ok());
-    check_due(last, now_secs())
+    // SAFETY: 인수 없는 시각 조회.
+    let hour = u32::from(unsafe { GetLocalTime() }.wHour);
+    check_due(last, now_secs(), hour)
+}
+
+/// 최신 Release 태그를 `releases/latest` 리디렉션에서 읽는다 (GitHub API 호출 한도와 무관).
+pub fn latest_version_by_redirect() -> AppResult<Version> {
+    let location = redirect_location(&latest_release_page_url())?;
+    tag_from_location(&location)
+        .ok_or_else(|| AppError::io(format!("최신 Release 주소에 태그가 없습니다: {location}")))
+}
+
+/// 최신 Release 태그: 리디렉션 ([`latest_version_by_redirect`]), 읽지 못하면 GitHub API.
+fn latest_version() -> AppResult<Version> {
+    match latest_version_by_redirect() {
+        Ok(version) => Ok(version),
+        Err(error) => {
+            log_warn!("최신 Release 리디렉션 확인 실패, API 로 다시 확인: {error}");
+            let json = http_get(&latest_release_api_url(), MAX_MANIFEST_BYTES * 64)?;
+            tag_from_release_json(&String::from_utf8_lossy(&json))
+                .ok_or_else(|| AppError::io("최신 Release 태그를 읽지 못했습니다"))
+        }
+    }
 }
 
 /// 확인 · 받기 (작업 스레드). 반환 = 받아 둔 (또는 이미 받아 둔) 새 버전, 새 버전이 없으면 `None`.
@@ -61,11 +87,8 @@ pub fn check_and_stage(current: &str) -> AppResult<Option<String>> {
     let url = match base.as_deref() {
         Some(b) => format!("{b}/{}", winder_core::update::MANIFEST_NAME),
         None => {
-            // `releases/latest/download/...` 는 캐시 때문에 이전 버전을 가리킬 수 있어 태그를 API 로 먼저 확인.
-            let json = http_get(&latest_release_api_url(), MAX_MANIFEST_BYTES * 64)?;
-            let Some(latest) = tag_from_release_json(&String::from_utf8_lossy(&json)) else {
-                return Err(AppError::io("최신 Release 태그를 읽지 못했습니다"));
-            };
+            // `releases/latest/download/...` 는 캐시 때문에 이전 버전을 가리킬 수 있어 태그를 먼저 확인.
+            let latest = latest_version()?;
             if !is_newer(current, latest) {
                 return Ok(None);
             }
@@ -251,11 +274,19 @@ fn open(handle: *mut core::ffi::c_void, what: &str) -> AppResult<Handle> {
     }
 }
 
-/// GET (상태 200 만, `limit` 바이트 넘으면 실패).
-pub fn http_get(url: &str, limit: usize) -> AppResult<Vec<u8>> {
+/// 응답을 받은 요청 (핸들은 요청 → 연결 → 세션 순으로 닫힘).
+struct Exchange {
+    request: Handle,
+    _connect: Handle,
+    _session: Handle,
+    status: u32,
+}
+
+/// GET 을 보내고 응답 머리까지 받는다. `follow_redirects = false` 면 3xx 를 그대로 돌려준다.
+fn send_get(url: &str, follow_redirects: bool) -> AppResult<Exchange> {
     let (secure, host, port, path) = split_url(url)?;
     let agent = HSTRING::from(format!("Winder/{}", env!("CARGO_PKG_VERSION")));
-    // SAFETY: WinHTTP 호출 (문자열은 호출 동안 유효, 핸들은 `Handle` 이 닫음).
+    // SAFETY: WinHTTP 호출 (문자열 · 옵션 버퍼는 호출 동안 유효, 핸들은 `Handle` 이 닫음).
     unsafe {
         let session = open(
             WinHttpOpen(
@@ -289,6 +320,15 @@ pub fn http_get(url: &str, limit: usize) -> AppResult<Vec<u8>> {
             ),
             "WinHttpOpenRequest",
         )?;
+        if !follow_redirects {
+            let option = WINHTTP_DISABLE_REDIRECTS.to_ne_bytes();
+            WinHttpSetOption(
+                Some(request.0),
+                WINHTTP_OPTION_DISABLE_FEATURE,
+                Some(&option),
+            )
+            .map_err(|e| AppError::io(format!("리디렉션 끄기: {e}")))?;
+        }
         WinHttpSendRequest(request.0, None, None, 0, 0, 0)
             .map_err(|e| AppError::io(format!("업데이트 서버 연결: {e}")))?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut())
@@ -304,9 +344,54 @@ pub fn http_get(url: &str, limit: usize) -> AppResult<Vec<u8>> {
             std::ptr::null_mut(),
         )
         .map_err(|e| AppError::io(format!("응답 상태 읽기: {e}")))?;
-        if status != 200 {
-            return Err(AppError::not_found(format!("{url} 응답 {status}")));
-        }
+        Ok(Exchange {
+            request,
+            _connect: connect,
+            _session: session,
+            status,
+        })
+    }
+}
+
+/// 리디렉션 응답 (3xx) 의 `Location` 머리 값.
+fn redirect_location(url: &str) -> AppResult<String> {
+    let exchange = send_get(url, false)?;
+    if !(300..400).contains(&exchange.status) {
+        return Err(AppError::not_found(format!(
+            "{url} 응답 {} (리디렉션 아님)",
+            exchange.status
+        )));
+    }
+    let mut buffer = [0u16; 2048];
+    let mut size = size_of_val(&buffer) as u32;
+    // SAFETY: 받은 요청 핸들, 버퍼 · 크기는 호출 동안 유효 (크기 = 바이트).
+    unsafe {
+        WinHttpQueryHeaders(
+            exchange.request.0,
+            WINHTTP_QUERY_LOCATION,
+            PCWSTR::null(),
+            Some(buffer.as_mut_ptr().cast()),
+            &mut size,
+            std::ptr::null_mut(),
+        )
+    }
+    .map_err(|e| AppError::io(format!("Location 읽기: {e}")))?;
+    let len = (size as usize / 2).min(buffer.len());
+    Ok(String::from_utf16_lossy(&buffer[..len]))
+}
+
+/// GET (상태 200 만, `limit` 바이트 넘으면 실패).
+pub fn http_get(url: &str, limit: usize) -> AppResult<Vec<u8>> {
+    let exchange = send_get(url, true)?;
+    if exchange.status != 200 {
+        return Err(AppError::not_found(format!(
+            "{url} 응답 {}",
+            exchange.status
+        )));
+    }
+    let request = &exchange.request;
+    // SAFETY: 받은 요청 핸들, 버퍼는 호출 동안 유효.
+    unsafe {
         let mut body = Vec::new();
         let mut buffer = vec![0u8; 64 * 1024];
         loop {

@@ -2,7 +2,7 @@
 
 | 파일 | 내용 |
 | --- | --- |
-| `crates/winder-core/src/update.rs` | 버전 해석 · 비교, `winder-update.txt` 해석 (파일 이름 · SHA-256 형식 검사), `pending.txt`, 하루 1회 판정 (순수) |
+| `crates/winder-core/src/update.rs` | 버전 해석 · 비교, `winder-update.txt` 해석 (파일 이름 · SHA-256 형식 검사), `pending.txt`, 확인 주기 판정 (v0.4.3 부터 08 ~ 18시 · 2시간), 리디렉션 주소의 태그 해석 (순수) |
 | `crates/winder-core/tests/update.rs` | 5개 시험 (버전 순서, 잘못된 정보 거부, 경로 문자 거부, 주기) |
 | `crates/winder-shell/src/updater.rs` | WinHTTP GET (상태 200, 크기 상한), BCrypt SHA-256, 받기 · 보관 (`check_and_stage`), 시작 때 교체 (`apply_pending`), `.old-*` 정리. debug 빌드만 `WINDER_UPDATE_BASE` 로 시험 서버 지정 |
 | `crates/winder-app/src/main.rs` | OS 확인 뒤 (`--hotkey-off` 제외) 교체 → 같은 인수로 다시 실행 |
@@ -30,3 +30,10 @@
 - 원인: 배너 줄 수가 바뀌면 그 아래 자식 창 (명령 모음 · 셸 보기 · 트리) 이 위로 옮겨지는데, 주 창만 다시 그려 이전 위치의 그림 (예: 명령 모음 "보기" 조각) 이 이동 단추 위에 남음
 - 수정: 배너 줄 수가 바뀌어 다시 배치할 때 자식 창까지 다시 그림 (`render` → `redraw_all`)
 - 확인: v0.4.1 은 배너를 닫은 뒤 실제 화면 캡처에서 잔상 재현, 수정 빌드는 같은 조작에서 잔상 없음. check.ps1 통과
+
+## v0.4.3 - 확인 주기 · 최신 태그 확인 방식
+
+- 주기: 창이 열려 있는 동안 10분 타이머 (`TIMER_UPDATE_CHECK`) 로 `updater::due` 를 다시 보고, 현지 08 ~ 18시 (`CHECK_HOURS`) 사이에 마지막 확인에서 2시간 (`CHECK_INTERVAL_SECS`) 지났으면 확인. 이전 = 창을 열 때 하루 1회라 창을 오래 열어 두면 다시 확인하지 않음
+- 최신 태그: `github.com/<repo>/releases/latest` 를 리디렉션 없이 요청해 `Location` (`.../releases/tag/v<버전>`) 에서 읽음 (`tag_from_location`, `latest_version_by_redirect`). GitHub API 는 IP 당 시간 60회 한도가 있어 같은 IP 를 여럿이 쓰면 403 이 날 수 있음 → 리디렉션을 읽지 못할 때만 API
+- 확인 실패 로그를 DEBUG → WARN 으로 올림
+- 시험: 주기 · 시간대 (`check_is_due_every_two_hours_in_working_hours`, `check_waits_outside_8_to_18`), 리디렉션 주소 해석 (`tag_is_read_from_the_latest_redirect`), 실제 통신 (`reads_the_latest_tag_from_the_release_redirect`, `--ignored`) 통과. check.ps1 통과

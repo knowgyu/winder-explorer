@@ -5,6 +5,13 @@ use winder_shell::updater;
 
 #[test]
 #[ignore = "needs the internet and the public GitHub repository"]
+fn reads_the_latest_tag_from_the_release_redirect() {
+    let version = updater::latest_version_by_redirect().expect("redirect");
+    assert!(version >= winder_core::update::Version::parse("0.4.2").unwrap());
+}
+
+#[test]
+#[ignore = "needs the internet and the public GitHub repository"]
 fn finds_and_stages_the_latest_release_from_github() {
     let staged = updater::check_and_stage("0.0.1").expect("check");
     let version = staged.expect("a release newer than 0.0.1");

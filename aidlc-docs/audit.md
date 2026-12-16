@@ -2886,3 +2886,18 @@ Winder같은거 어때"
 **Context**: 5 사이클 이후 사용 피드백, 수정 릴리스 (기존 게시 위임 범위)
 
 ---
+## 사용자 입력 (hook 자동 기록)
+**Timestamp**: 2026-12-14T13:06:12Z
+**User Input**: "Wait for feedback"
+**Context**: COMPLETED (5 사이클, v0.4.1 게시) · UserPromptSubmit hook
+
+---
+
+
+## 6 사이클 보류 - 피드백 대기
+**Timestamp**: 2026-12-14T13:06:12Z
+**User Input**: (hook 기록 2026-12-14T13:06:12Z)
+**AI Response**: "6 사이클 시작 보류, 사용 피드백이 모이면 진행. 후보 (탭 전부 복원 · 폴더 안 파일 검색 · 경로 복사 / 터미널 열기 등) 는 그때 함께 검토"
+**Context**: 다음 사이클 대기 (작업 변경 없음)
+
+---
