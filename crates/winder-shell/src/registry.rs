@@ -15,7 +15,7 @@ use winder_core::path::fold_case;
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE, REG_DWORD,
-    REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW,
+    REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW,
     RegDeleteKeyW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW, RegQueryInfoKeyW,
     RegQueryValueExW, RegSetValueExW,
 };
@@ -27,7 +27,7 @@ use crate::boundary::win32_error;
 pub const TEST_ROOT: &str = r"Software\Winder\Test";
 
 /// 연 키. Drop 에서 닫는다 (미리 정의된 루트는 감싸지 않음).
-struct Key(HKEY);
+pub(crate) struct Key(pub(crate) HKEY);
 
 impl Drop for Key {
     fn drop(&mut self) {
@@ -37,7 +37,7 @@ impl Drop for Key {
 }
 
 /// HKCU 하위 키 열기. 없으면 `Ok(None)`.
-fn open_key(subkey: &str, access: REG_SAM_FLAGS) -> AppResult<Option<Key>> {
+pub(crate) fn open_key(subkey: &str, access: REG_SAM_FLAGS) -> AppResult<Option<Key>> {
     let mut raw = HKEY::default();
     // SAFETY: HKCU 루트, NUL 로 끝나는 하위 키 이름, out 키는 지역 변수.
     let code = unsafe {
@@ -60,7 +60,7 @@ fn open_key(subkey: &str, access: REG_SAM_FLAGS) -> AppResult<Option<Key>> {
 }
 
 /// HKCU 하위 키 만들기 (없는 상위 키 포함) · 열기.
-fn create_key(subkey: &str) -> AppResult<Key> {
+pub(crate) fn create_key(subkey: &str) -> AppResult<Key> {
     let mut raw = HKEY::default();
     // SAFETY: HKCU 루트, 하위 키 이름, 클래스 없음, 기본 보안, out 키는 지역 변수.
     let code = unsafe {
@@ -87,7 +87,7 @@ fn create_key(subkey: &str) -> AppResult<Key> {
 }
 
 /// 값 읽기 (형식 · 바이트 그대로). 없으면 `Ok(None)`.
-fn query_value(key: &Key, name: &str, context: &str) -> AppResult<Option<RegValue>> {
+pub(crate) fn query_value(key: &Key, name: &str, context: &str) -> AppResult<Option<RegValue>> {
     let name = HSTRING::from(name);
     let mut size: u32 = 0;
     // SAFETY: 열린 키, NUL 로 끝나는 값 이름, 크기만 묻는다.
@@ -229,7 +229,7 @@ impl RegistryPort for HkcuRegistry {
     }
 }
 
-fn is_under_test_root(subkey: &str) -> bool {
+pub(crate) fn is_under_test_root(subkey: &str) -> bool {
     let key = fold_case(subkey.trim_end_matches('\\'));
     let root = fold_case(TEST_ROOT);
     key == root || key.starts_with(&format!("{root}\\"))
@@ -314,6 +314,148 @@ pub fn delete_key_if_empty(subkey: &str) -> AppResult<bool> {
     match unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, &HSTRING::from(subkey)) } {
         ERROR_SUCCESS => Ok(true),
         ERROR_FILE_NOT_FOUND => Ok(false),
+        other => Err(win32_error(other, &format!("빈 키 삭제 HKCU\\{subkey}"))),
+    }
+}
+
+// ---------- Win+E (U21, crate::win_e) ----------
+
+/// Win+E 쓰기 허용 대상: "파일 탐색기" 클래스 키 · 백업 키와 그 아래 (시험 키 아래 사본 포함). 고정 Allow-list.
+fn check_win_e_target(subkey: &str) -> AppResult<()> {
+    let key = fold_case(subkey.trim_end_matches('\\'));
+    let logical = if is_under_test_root(&key) {
+        // 시험 키: <TEST_ROOT>\<이름>\ 뒤가 논리 경로.
+        let rest = &key[fold_case(TEST_ROOT).len()..];
+        rest.trim_start_matches('\\')
+            .split_once('\\')
+            .map_or(String::new(), |(_, logical)| logical.to_owned())
+    } else {
+        key
+    };
+    let allowed = [WIN_E_CLSID_KEY, WIN_E_BACKUP_KEY].iter().any(|root| {
+        let root = fold_case(root);
+        logical == root || logical.starts_with(&format!("{root}\\"))
+    });
+    if allowed {
+        Ok(())
+    } else {
+        Err(AppError::unsupported(format!(
+            "허용하지 않는 레지스트리 대상 (Win+E): HKCU\\{subkey}"
+        )))
+    }
+}
+
+/// "파일 탐색기" (내 PC) 클래스 키 (HKCU\Software\Classes 아래). Win+E 가 여는 명령이 이 아래에 있다.
+pub const WIN_E_CLSID_KEY: &str = r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
+/// Win+E 켜기 전 값 백업 (Winder 앱 키 아래).
+pub const WIN_E_BACKUP_KEY: &str = r"Software\Winder\WinE";
+pub(crate) fn win_e_read_string(subkey: &str, name: &str) -> AppResult<Option<String>> {
+    let Some(key) = open_key(subkey, KEY_QUERY_VALUE)? else {
+        return Ok(None);
+    };
+    // check:diagnostic-context: 레지스트리 읽기 오류 문맥.
+    let context = format!("레지스트리 값 읽기 HKCU\\{subkey} [{name}]");
+    let Some(value) = query_value(&key, name, &context)? else {
+        return Ok(None);
+    };
+    let units: Vec<u16> = value
+        .data
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .take_while(|&u| u != 0)
+        .collect();
+    Ok(Some(String::from_utf16_lossy(&units)))
+}
+
+pub(crate) fn win_e_write_string(subkey: &str, name: &str, value: &str) -> AppResult<()> {
+    check_win_e_target(subkey)?;
+    let key = create_key(subkey)?;
+    let bytes: Vec<u8> = value
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    // SAFETY: 열린 키, NUL 로 끝나는 값 이름, REG_SZ 바이트 (NUL 포함).
+    let code = unsafe { RegSetValueExW(key.0, &HSTRING::from(name), None, REG_SZ, Some(&bytes)) };
+    if code == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(win32_error(
+            code,
+            &format!("레지스트리 값 쓰기 HKCU\\{subkey} [{name}]"),
+        ))
+    }
+}
+
+pub(crate) fn win_e_delete_value(subkey: &str, name: &str) -> AppResult<()> {
+    check_win_e_target(subkey)?;
+    let Some(key) = open_key(subkey, KEY_SET_VALUE)? else {
+        return Ok(());
+    };
+    // SAFETY: 열린 키, NUL 로 끝나는 값 이름.
+    match unsafe { RegDeleteValueW(key.0, &HSTRING::from(name)) } {
+        ERROR_SUCCESS | ERROR_FILE_NOT_FOUND => Ok(()),
+        other => Err(win32_error(
+            other,
+            &format!("레지스트리 값 삭제 HKCU\\{subkey} [{name}]"),
+        )),
+    }
+}
+
+/// Win+E 키와 그 아래 전체 삭제.
+pub(crate) fn win_e_delete_tree(subkey: &str) -> AppResult<()> {
+    check_win_e_target(subkey)?;
+    // SAFETY: HKCU 루트, NUL 로 끝나는 하위 키 이름.
+    match unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(subkey)) } {
+        ERROR_SUCCESS | ERROR_FILE_NOT_FOUND => {}
+        other => {
+            return Err(win32_error(
+                other,
+                &format!("레지스트리 키 삭제 HKCU\\{subkey}"),
+            ));
+        }
+    }
+    // SAFETY: 위와 같은 키 (RegDeleteTreeW 가 남긴 빈 키).
+    match unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, &HSTRING::from(subkey)) } {
+        ERROR_SUCCESS | ERROR_FILE_NOT_FOUND => Ok(()),
+        other => Err(win32_error(
+            other,
+            &format!("레지스트리 키 삭제 HKCU\\{subkey}"),
+        )),
+    }
+}
+
+/// 비어 있으면 (하위 키 · 값 없음) 지운다. 다른 앱 값이 남은 키는 그대로.
+pub(crate) fn win_e_delete_if_empty(subkey: &str) -> AppResult<()> {
+    check_win_e_target(subkey)?;
+    let Some(key) = open_key(subkey, KEY_READ)? else {
+        return Ok(());
+    };
+    let (mut subkeys, mut values) = (0u32, 0u32);
+    // SAFETY: 열린 키, 하위 키 수 · 값 수만 받는다.
+    let code = unsafe {
+        RegQueryInfoKeyW(
+            key.0,
+            None,
+            None,
+            None,
+            Some(&mut subkeys),
+            None,
+            None,
+            Some(&mut values),
+            None,
+            None,
+            None,
+            None,
+        )
+    };
+    drop(key);
+    if code != ERROR_SUCCESS || subkeys != 0 || values != 0 {
+        return Ok(());
+    }
+    // SAFETY: HKCU 루트, 비어 있음을 확인한 키.
+    match unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, &HSTRING::from(subkey)) } {
+        ERROR_SUCCESS | ERROR_FILE_NOT_FOUND => Ok(()),
         other => Err(win32_error(other, &format!("빈 키 삭제 HKCU\\{subkey}"))),
     }
 }

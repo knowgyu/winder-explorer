@@ -2306,6 +2306,29 @@ fn execute(inner: &Inner, effect: Effect) {
                 sender.send(UiEvent::Command(Command::HotkeyToggled(result)));
             });
         }
+        Effect::ApplyWinE(on) => {
+            let sender = inner.sender.clone();
+            spawn_helper("winder-win-e", move || {
+                let win_e = winder_shell::win_e::WinE::new();
+                let result = system::exe_path().and_then(|exe| {
+                    let exe = exe.display().to_string();
+                    if on {
+                        win_e.enable(&exe)
+                    } else {
+                        win_e.disable(&exe).map(|_| ())
+                    }
+                });
+                let message = match result {
+                    Ok(()) if on => text(StrKey::WinEOn).to_owned(),
+                    Ok(()) => text(StrKey::WinEOff).to_owned(),
+                    Err(error) => {
+                        log_warn!("Win+E 설정 실패: {error}");
+                        text_with(StrKey::WinEFailed, &[error.summary().as_str()])
+                    }
+                };
+                sender.send(UiEvent::Command(Command::Notify(message)));
+            });
+        }
         Effect::SaveNoticeDismissal(dismissal) => {
             let Some(hotkey) = inner.hotkey.clone() else {
                 return;

@@ -43,6 +43,7 @@ use winder_core::column::{GraphicsStatus, RESCAN_MIN, WATCH_LIMIT, next_rescan_a
 use winder_core::state::Command;
 use winder_core::strings::{StrKey, text, text_with};
 use winder_core::task::{ItemId, Location, PaneId};
+use winder_shell::pidl::Pidl;
 use winder_shell::shell_tasks::GraphicsPreparer;
 use winder_shell::task::TaskContext;
 use winder_shell::{log_debug, log_error, log_info, log_warn};
@@ -115,7 +116,18 @@ struct GraphicsUi {
 struct WatchEntry {
     folder: Location,
     id: ItemId,
+    /// 알림과 맞춰 볼 파싱 이름 ([`watch_key`], 얻지 못하면 바이트 비교만).
+    key: Option<String>,
     _registration: FolderWatch,
+}
+
+/// 폴더 비교 키 = 바탕 화면 기준 파싱 이름 (소문자). 셸 변경 알림의 PIDL 은 열거로 얻은 PIDL 과 바이트가 달라
+/// (파일 시스템 PIDL 에 든 크기 · 시각 · 확장 블록) 바이트 비교만으로는 같은 폴더를 놓친다.
+fn watch_key(id: &ItemId) -> Option<String> {
+    Pidl::from_item_id(id)
+        .and_then(|pidl| pidl.parsing_name())
+        .ok()
+        .map(|name| name.to_lowercase())
 }
 
 /// 폴더 1개의 다시 열거 상태 (LC-36).
@@ -509,6 +521,7 @@ fn apply_watch(inner: &Inner) {
         match FolderWatch::register(hwnd, &id) {
             Ok(registration) => added.push(WatchEntry {
                 folder,
+                key: watch_key(&id),
                 id,
                 _registration: registration,
             }),
@@ -530,13 +543,19 @@ pub(crate) fn on_column_change(inner: &Inner, wparam: WPARAM, lparam: LPARAM) {
     if candidates.is_empty() {
         return;
     }
+    // 알림 PIDL 은 열거로 얻은 PIDL 과 바이트가 다를 수 있다 (파일 시스템 PIDL 의 크기 · 시각 등 부가 정보). 바이트가
+    // 같거나 파싱 이름이 같으면 같은 폴더로 본다.
+    let candidate_keys: Vec<String> = candidates.iter().filter_map(watch_key).collect();
     let now = Instant::now();
     {
         let mut ui = inner.column_ui.borrow_mut();
         let hits: Vec<(Location, ItemId)> = ui
             .watch
             .iter()
-            .filter(|e| candidates.contains(&e.id))
+            .filter(|e| {
+                candidates.contains(&e.id)
+                    || e.key.as_ref().is_some_and(|k| candidate_keys.contains(k))
+            })
             .map(|e| (e.folder.clone(), e.id.clone()))
             .collect();
         for (folder, id) in hits {

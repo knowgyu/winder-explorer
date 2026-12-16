@@ -1131,6 +1131,8 @@ pub enum Effect {
     ApplyTheme(ThemeInfo),
     /// 실행 단축키 켜기 (`Some`) · 끄기 (`None`) 실행 → 결과 = [`Command::HotkeyToggled`].
     ApplyHotkey(Option<HotkeyCombo>),
+    /// Win+E 로 Winder 열기 켜기 (`true`) · 끄기 (U21 FR-72, HKCU 레지스트리). 결과 안내 = 화면 계층 ([`Command::Notify`]).
+    ApplyWinE(bool),
     /// 닫은 경로 불일치 안내 쌍 저장 (BR-F-44, `HKCU\Software\Winder`).
     SaveNoticeDismissal(NoticeDismissal),
     /// 검증 보고서에 결과 추가 (debug).
@@ -2884,6 +2886,7 @@ fn select_created(
 /// 설정 창 [저장] (BR-G-52): 실행 단축키가 바뀌었으면 U1 절차 (BR-G-28).
 fn settings_saved(state: &mut WindowState, settings: Settings, fx: &mut Vec<Effect>) {
     let launch_changed = settings.launch != state.settings.launch;
+    let win_e_changed = settings.general.win_e != state.settings.general.win_e;
     let mut settings = settings;
     // `last` 는 창을 닫을 때만 바뀐다 (BR-G-15): 설정 창 사본의 값 대신 지금 값을 유지.
     settings.last = state.settings.last.clone();
@@ -2894,6 +2897,9 @@ fn settings_saved(state: &mut WindowState, settings: Settings, fx: &mut Vec<Effe
     if launch_changed {
         let launch = &state.settings.launch;
         fx.push(Effect::ApplyHotkey(launch.enabled.then_some(launch.combo)));
+    }
+    if win_e_changed {
+        fx.push(Effect::ApplyWinE(state.settings.general.win_e));
     }
 }
 

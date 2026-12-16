@@ -37,3 +37,11 @@
 - 최신 태그: `github.com/<repo>/releases/latest` 를 리디렉션 없이 요청해 `Location` (`.../releases/tag/v<버전>`) 에서 읽음 (`tag_from_location`, `latest_version_by_redirect`). GitHub API 는 IP 당 시간 60회 한도가 있어 같은 IP 를 여럿이 쓰면 403 이 날 수 있음 → 리디렉션을 읽지 못할 때만 API
 - 확인 실패 로그를 DEBUG → WARN 으로 올림
 - 시험: 주기 · 시간대 (`check_is_due_every_two_hours_in_working_hours`, `check_waits_outside_8_to_18`), 리디렉션 주소 해석 (`tag_is_read_from_the_latest_redirect`), 실제 통신 (`reads_the_latest_tag_from_the_release_redirect`, `--ignored`) 통과. check.ps1 통과
+
+## v0.4.4 - 칼럼뷰 자동 갱신 수정 · Win+E 로 Winder 열기
+
+- 칼럼뷰 자동 갱신 (FR-74): 열 폴더 변경 알림은 오지만 알림의 폴더 PIDL (예 758 바이트) 과 감시 등록 때의 PIDL (790 바이트) 이 바이트 단위로 달라 "등록한 폴더 아님" 으로 버려짐. 시작 위치로 연 첫 열에서 재현 (파일 생성 · 삭제 3초 뒤에도 그대로). `column_ui.rs` 의 감시 항목에 파싱 이름 키 (`watch_key`, 소문자) 를 두고, 바이트가 같거나 파싱 이름이 같으면 같은 폴더로 봄. 같은 조건에서 3초 안에 반영 확인 (창 캡처)
+- Win+E (FR-71 ~ 73): `winder-shell/src/win_e.rs` (상태 · 켜기 · 끄기, 다른 앱 값 백업 · 복원), 레지스트리 쓰기는 `registry.rs` 의 Win+E 전용 함수 (허용 대상 = 클래스 키 · 백업 키, NFR-13 검사 유지). 설정 `[general] win_e` (기본 false), 설정 [일반] 확인란, 저장 때 값이 바뀌면 `Effect::ApplyWinE` → 작업 스레드에서 적용 → 배너 안내. 설치 파일 제거 단계 `RestoreWinE`
+- 자동 업데이트 설정 문구를 v0.4.3 동작 (08 ~ 18시 2시간마다) 에 맞춤
+- 시험: `win_e` 단위 4개 (시험 키 아래 켜기 · 끄기 뒤 남는 것 없음, 다른 앱 명령 백업 · 복원, 명령 비교, 시험 키 제한), 설정 저장 효과 1개. check.ps1 통과, 설치 파일 스크립트 컴파일 (ISCC) 통과
+- 확인 못 함: 실제 Win+E 키 입력으로 Winder 가 열리는지 (사용자 PC 의 Win+E 설정을 바꾸는 일이라 사용자가 켜서 확인)

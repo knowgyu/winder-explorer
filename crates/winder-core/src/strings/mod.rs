@@ -550,6 +550,14 @@ UpdateReady = 1,
 UpdateRestart = 0,
 /// 설정: 자동 업데이트 확인란.
 SettingsAutoUpdate = 0,
+/// 설정: Win+E 로 Winder 열기 확인란 (U21 FR-71).
+SettingsWinE = 0,
+/// Win+E 켬 안내.
+WinEOn = 0,
+/// Win+E 끔 안내 (Windows 탐색기로 되돌림).
+WinEOff = 0,
+/// Win+E 바꾸기 실패 (오류).
+WinEFailed = 1,
 /// 일부 pane 위치 실패.
 RestorePartial = 0,
 /// 설정 항목 대체 (항목, 백업 파일).

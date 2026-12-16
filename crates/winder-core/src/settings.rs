@@ -167,8 +167,10 @@ pub struct GeneralSetting {
     pub settings_page: String,
     /// 테마 (U13 FR-53).
     pub theme: ThemeMode,
-    /// 자동 업데이트 (U20 FR-63): 하루 1회 확인 · 받기, 다음 시작 때 적용.
+    /// 자동 업데이트 (U20 FR-63): 08 ~ 18시 2시간마다 확인 · 받기, 다음 시작 때 적용.
     pub auto_update: bool,
+    /// Win+E 로 Winder 열기 (U21 FR-71, 기본 꺼짐). 실제 상태 = HKCU 레지스트리 (켜고 끌 때만 씀).
+    pub win_e: bool,
 }
 
 impl Default for GeneralSetting {
@@ -180,6 +182,7 @@ impl Default for GeneralSetting {
             settings_page: String::new(),
             theme: ThemeMode::System,
             auto_update: true,
+            win_e: false,
         }
     }
 }
@@ -728,6 +731,7 @@ impl Settings {
                 &Value::Bool(self.general.remember_layout),
             )
             .value("auto_update", &Value::Bool(self.general.auto_update))
+            .value("win_e", &Value::Bool(self.general.win_e))
             .value(
                 "restore",
                 &Value::Str(self.general.restore.name().to_owned()),
@@ -841,6 +845,9 @@ impl Settings {
         }
         if let Some(on) = r.optional("general", "auto_update", Value::as_bool) {
             s.general.auto_update = on;
+        }
+        if let Some(on) = r.optional("general", "win_e", Value::as_bool) {
+            s.general.win_e = on;
         }
         if let Some(policy) = r.optional("general", "restore", |v| {
             v.as_str().and_then(RestorePolicy::from_name)

@@ -103,6 +103,7 @@ const ID_RESTORE_LABEL: u16 = 117;
 const ID_RESTORE: u16 = 118;
 const ID_REMEMBER: u16 = 120;
 const ID_AUTO_UPDATE: u16 = 119;
+const ID_WIN_E: u16 = 125;
 const ID_VIEW_LABEL: u16 = 121;
 const ID_VIEW: u16 = 122;
 const ID_THEME_LABEL: u16 = 123;
@@ -597,6 +598,17 @@ fn build(hwnd: HWND, dpi: u32, font: Option<&GdiFont>) -> AppResult<(Vec<Place>,
             ID_AUTO_UPDATE,
             p,
             (0, 236, 480, 24),
+        ),
+        fixed,
+    ));
+    specs.push((
+        spec(
+            "Button",
+            label(StrKey::SettingsWinE),
+            check(true),
+            ID_WIN_E,
+            p,
+            (0, 268, 480, 24),
         ),
         fixed,
     ));
@@ -1200,6 +1212,7 @@ fn fill(hwnd: HWND) {
     send(hwnd, ID_RESTORE, CB_SETCURSEL, policy, 0);
     set_checked(hwnd, ID_REMEMBER, settings.general.remember_layout);
     set_checked(hwnd, ID_AUTO_UPDATE, settings.general.auto_update);
+    set_checked(hwnd, ID_WIN_E, settings.general.win_e);
     let view = VIEWS
         .iter()
         .position(|(v, _)| *v == settings.general.default_view)
@@ -1711,6 +1724,10 @@ fn on_command(hwnd: HWND, id: u16, code: u32) {
             let on = checked(hwnd, ID_AUTO_UPDATE);
             apply(|s| s.general.auto_update = on);
         }
+        (ID_WIN_E, BN_CLICKED) => {
+            let on = checked(hwnd, ID_WIN_E);
+            apply(|s| s.general.win_e = on);
+        }
         (ID_REMEMBER, BN_CLICKED) => {
             let on = checked(hwnd, ID_REMEMBER);
             enable(hwnd, ID_VIEW, !on);
@@ -1856,6 +1873,7 @@ fn reset_page(hwnd: HWND) {
             s.start = StartSetting::default();
             s.general.restore = GeneralSetting::default().restore;
             s.general.auto_update = GeneralSetting::default().auto_update;
+            s.general.win_e = GeneralSetting::default().win_e;
         }
         1 => {
             let base = GeneralSetting::default();

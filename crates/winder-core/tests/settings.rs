@@ -220,6 +220,27 @@ fn saving_settings_writes_broadcasts_and_applies_hotkey_only_when_changed() {
     assert!(fx.iter().any(|e| matches!(e, Effect::ApplyHotkey(Some(_)))));
 }
 
+/// U21 FR-72: Win+E 확인란은 값이 바뀐 저장에서만 레지스트리 적용 효과를 낸다.
+#[test]
+fn saving_settings_applies_win_e_only_when_changed() {
+    let mut state = state();
+    let mut s = Settings::default();
+    let fx = reduce(&mut state, Command::SettingsSaved(Box::new(s.clone())));
+    assert!(!fx.iter().any(|e| matches!(e, Effect::ApplyWinE(_))));
+    s.general.win_e = true;
+    let fx = reduce(&mut state, Command::SettingsSaved(Box::new(s.clone())));
+    assert!(fx.contains(&Effect::ApplyWinE(true)));
+    assert!(
+        fx.iter()
+            .any(|e| matches!(e, Effect::WriteSettings(t) if t.contains("win_e = true")))
+    );
+    let fx = reduce(&mut state, Command::SettingsSaved(Box::new(s.clone())));
+    assert!(!fx.iter().any(|e| matches!(e, Effect::ApplyWinE(_))));
+    s.general.win_e = false;
+    let fx = reduce(&mut state, Command::SettingsSaved(Box::new(s)));
+    assert!(fx.contains(&Effect::ApplyWinE(false)));
+}
+
 #[test]
 fn restore_offer_accept_and_discard() {
     let mut state = state();
@@ -357,6 +378,7 @@ fn general_settings_round_trip_and_old_files_stay_quiet() {
             settings_page: "keys".into(),
             theme: winder_core::theme::ThemeMode::Dark,
             auto_update: false,
+            win_e: true,
         },
         ..Settings::default()
     };

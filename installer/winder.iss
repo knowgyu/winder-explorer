@@ -77,6 +77,38 @@ begin
     '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
+const
+  WinEKey = 'Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}';
+  WinECommand = 'Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command';
+  WinEBackup = 'Software\Winder\WinE';
+
+{ Win+E (U21): if it opens this install's winder.exe, restore the backed-up command (another app's) or remove the
+  keys Winder created. Same rule as winder-shell win_e.rs disable. }
+procedure RestoreWinE();
+var
+  Command, Previous: String;
+begin
+  if not RegQueryStringValue(HKCU, WinECommand, '', Command) then
+    exit;
+  if Pos(Lowercase(ExpandConstant('{app}\winder.exe')), Lowercase(Command)) = 0 then
+    exit;
+  if RegQueryStringValue(HKCU, WinEBackup, 'Command', Previous) then
+  begin
+    RegWriteStringValue(HKCU, WinECommand, '', Previous);
+    if RegQueryStringValue(HKCU, WinEBackup, 'Delegate', Previous) then
+      RegWriteStringValue(HKCU, WinECommand, 'DelegateExecute', Previous)
+    else
+      RegDeleteValue(HKCU, WinECommand, 'DelegateExecute');
+  end
+  else
+  begin
+    RegDeleteKeyIncludingSubkeys(HKCU, WinEKey + '\shell\opennewwindow');
+    RegDeleteKeyIfEmpty(HKCU, WinEKey + '\shell');
+    RegDeleteKeyIfEmpty(HKCU, WinEKey);
+  end;
+  RegDeleteKeyIncludingSubkeys(HKCU, WinEBackup);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   StopWinder();
@@ -86,7 +118,10 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
+  begin
     StopWinder();
+    RestoreWinE();
+  end;
   if CurUninstallStep = usPostUninstall then
   begin
     { Silent uninstall (also /SUPPRESSMSGBOXES) never deletes user data: only an explicit Yes does. }
