@@ -15,7 +15,6 @@ Windows 11 용 파일 탐색기 (Rust, Win32 · COM 공개 API 만 사용). 설�
 - Win+E 로 Winder 열기 (v0.4.4 부터, 기본 꺼짐): 설정 [일반] 에서 켜면 내 계정의 Win+E 가 Winder 를 엽니다 (관리자 권한 없음). 끄거나 제거하면 Windows 탐색기 (또는 켜기 전 값) 로 되돌립니다
 - 서명하지 않은 파일이라 처음 실행할 때 "Windows의 PC 보호" 창이 뜰 수 있음: [추가 정보] → [실행]
 - 함께 올린 `.sha256` 파일로 내려받은 파일의 SHA-256 을 확인할 수 있습니다
-- 코드 서명이 없어 처음 실행할 때 Windows SmartScreen 경고가 나올 수 있습니다 ([추가 정보] → [실행])
 
 ## 개발 기록
 
@@ -26,9 +25,9 @@ Windows 11 용 파일 탐색기 (Rust, Win32 · COM 공개 API 만 사용). 설�
 
 MIT (`LICENSE`)
 
-## 현재 상태 - v0.3.0 (U1 ~ U16)
+## 현재 상태 - v0.4.5
 
-U1 (기반) 위에 U2 (탐색: 주소창 · 이동 · 보기 · 필터 · 검색 · zip) 와 U3 (파일 조작: 명령 모음 단추 · 클립보드 · 실행 취소 · 드래그 · 드롭) 에 U4 (칼럼뷰 · 미리보기 창 · 세부 정보 창) , U5 (1 ~ 4분할), U6 (설정 화면 · 마지막 레이아웃 · 세션 복원) 이 더해진 상태입니다.
+U1 (기반) 위에 U2 (탐색: 주소창 · 이동 · 보기 · 필터 · 검색 · zip) 와 U3 (파일 조작: 명령 모음 단추 · 클립보드 · 실행 취소 · 드래그 · 드롭) 에 U4 (칼럼뷰 · 미리보기 창 · 세부 정보 창) , U5 (1 ~ 4분할), U6 (설정 화면 · 마지막 레이아웃 · 세션 복원), 탭 · 테마 (v0.3.x), 설치 파일 · 자동 업데이트 · Win+E (v0.4.x) 가 더해진 상태입니다.
 
 | 구분 | 내용 |
 | --- | --- |
@@ -39,6 +38,9 @@ U1 (기반) 위에 U2 (탐색: 주소창 · 이동 · 보기 · 필터 · 검색
 | 있음 (U5) | 분할 보기 1 · 2 (좌우 · 상하) · 3 · 4분할 ([레이아웃] 메뉴 · Ctrl+Alt+숫자), pane 마다 위치 · 기록 · 보기 따로, 경계 끌기, 활성 pane 테두리, Alt+숫자 · Ctrl+F6 pane 이동, 숨긴 pane 상태 보존, Ctrl+N 새 창이 같은 레이아웃 |
 | 있음 (U6) | 설정 창 ([설정] · Ctrl+,): 시작 위치 · 실행 단축키 켜기 · 단축키 바꾸기, 창을 닫을 때 레이아웃 · 보기 기억, 비정상 종료 뒤 창 복원 제안 |
 | 있음 (U1 엔진 + U6 화면) | 실행 단축키 (기본 Ctrl+Alt+E, 상주 프로세스 + HKCU `Run` 값) |
+| 있음 (v0.4.4) | 칼럼뷰 열 폴더 자동 갱신 수정 (변경 알림의 폴더 식별자 바이트가 달라도 같은 경로면 다시 읽음), 설정 [일반] "Win+E 로 Winder 열기" (기본 꺼짐) |
+| 있음 (v0.4.3) | 자동 업데이트 확인: 창이 열려 있는 동안 08 ~ 18시 2시간마다, 최신 버전은 `releases/latest` 리디렉션으로 읽음 (실패 때 GitHub API), 실패는 Warn 로그 |
+| 있음 (v0.4.0 ~ v0.4.2) | 설치 파일 (Inno Setup, 내 계정에만 설치 · 제거), 자동 업데이트 (새 버전을 받아 SHA-256 확인 뒤 배너 알림, 다음 시작 때 교체) |
 | 있음 (v0.3.6) | 칼럼뷰에서 빈 곳 · 이름 오른쪽을 끌어 여러 항목 선택 (Ctrl = 더하기), Ctrl+R 새로 고침 |
 | 있음 (v0.3.5) | 탐색기처럼 탭이 제목 표시줄 자리에 (최소화 · 최대화 · 닫기 단추 포함, 탭 뒤 빈 곳을 끌어 창 옮기기 · 두 번 클릭 최대화) |
 | 있음 (v0.3.4) | 사이드바 고정 영역 = 탐색기 빠른 액세스 고정 목록 (탐색기에서 고정 · 해제하면 바로 반영, 사이드바 줄의 핀을 누르면 바로 해제, Winder 핀 단추 · [고정 해제] 도 빠른 액세스에 반영) |
@@ -120,8 +122,10 @@ cargo run -p winder-app -- C:\Windows     # debug 빌드로 실행
 | `%LOCALAPPDATA%\Winder\logs\winder.log` | 오류 로그 (10MB 마다 순환, `winder.1.log` ~ 최대 5개). release = Error · Warn + 시작 요약 · `ready` · `--hotkey-off` 결과 1줄씩 |
 | `%APPDATA%\Winder\settings.toml` | 설정 (U6). 읽지 못한 항목이 있으면 원본을 `settings.toml.bak` (이미 있으면 `.bak-<시각>`) 으로 남기고 그 항목만 기본값 |
 | `%LOCALAPPDATA%\Winder\sessions\<pid>-<시작 ms>.toml` | 열린 창 세션 (U6, 바뀌고 2초 뒤 저장, 정상 종료 때 삭제, 7일 지난 주인 없는 파일은 다음 시작 때 삭제) |
+| `%LOCALAPPDATA%\Winder\update\` | 자동 업데이트: 마지막 확인 시각 (`last-check.txt`), 받아 둔 새 버전 `winder-<버전>.exe` (교체 뒤 삭제) |
 | `%LOCALAPPDATA%\Winder\verify\` | 측정 CSV (`startup-runs.csv`, `folder-runs.csv`, `ops-runs.csv`), 검증 보고서 (`verification-log.md`) |
-| `HKCU\Software\Winder` | 실행 단축키 백업 (`HotkeyBackup`), 닫은 경로 불일치 안내 (`HotkeyNoticeDismissed`) |
+| `HKCU\Software\Winder` | 실행 단축키 백업 (`HotkeyBackup`), 닫은 경로 불일치 안내 (`HotkeyNoticeDismissed`), Win+E 켜기 전 값 백업 (`WinE` 키) |
+| `HKCU\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow` | Win+E 를 켠 동안만 (명령 = Winder) |
 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 의 `Winder` 값 | 실행 단축키를 켠 동안만 (로그온 때 상주 프로세스 시작) |
 
 HKLM 은 쓰지 않습니다. 숨긴 항목 · 파일 확장명 표시는 Winder 가 따로 저장하지 않고 Windows 설정을 그대로 씁니다 (아래 "표시 옵션").
@@ -195,7 +199,7 @@ HKLM 은 쓰지 않습니다. 숨긴 항목 · 파일 확장명 표시는 Winder
 
 - 표에 없는 키는 포커스가 있는 컨트롤이 처리: 기본 보기의 파일 조작 키 (Ctrl+C · X · V · Z · Y, F2, Delete, Shift+Delete, Alt+Enter, Enter 등) 는 기본 보기 그대로. U3 에서 바뀐 키 (Ctrl+Shift+N, 기본 보기 밖 Ctrl+Z · Y) 는 아래 "파일 조작 (U3)"
 - 이동 버튼 우클릭 = 기록 메뉴 (최대 20개)
-- 단축키 변경 화면은 아직 없음 (U6)
+- 단축키 변경 = 설정 창 [단축키] (U6)
 
 ## 파일 조작 (U3)
 
@@ -337,6 +341,8 @@ HKLM 은 쓰지 않습니다. 숨긴 항목 · 파일 확장명 표시는 Winder
 | 시작 위치 | 내 PC · 사용자 폴더 · 바탕화면 · 폴더 지정 ([찾아보기]). 지정 폴더가 없으면 내 PC 로 열고 배너로 알림. 명령줄 경로가 있으면 그 경로 |
 | 실행 단축키 | [실행 단축키 사용] + 조합 (`Ctrl+Alt+E` 처럼 입력). 저장하면 U1 켜기 · 끄기 절차 그대로 (HKCU `Run` 값 · 상주 프로세스) |
 | 단축키 | 목록에서 동작을 고르고 새 키 (`Ctrl+R` 처럼 입력) → [바꾸기]. 다른 동작과 겹치면 확인 뒤 그 동작의 키를 비움. [기본값으로] · [모두 기본값] |
+| 자동 업데이트 | [일반] "새 버전 자동 업데이트" (기본 켜짐). 창이 열려 있는 동안 08 ~ 18시 (현지 시각) 2시간마다 확인, 받아 두고 배너 알림, 다음 시작 때 적용 |
+| Win+E 로 Winder 열기 | [일반] 확인란 (기본 꺼짐). 켜면 HKCU 의 "파일 탐색기 새 창" 명령을 Winder 로 바꿈 (관리자 권한 없음). 켜기 전 다른 앱 값은 `HKCU\Software\Winder\WinE` 에 백업. 끄기 · 제거 = 명령이 이 Winder 를 가리킬 때만 백업으로 되돌리거나 키 삭제. 결과는 배너로 알림 |
 
 - 마지막 레이아웃: 창을 닫을 때 레이아웃 · 경계 비율 · pane 별 보기 모드를 저장. 새 창 (실행 단축키 · 시작 메뉴) 이 그 레이아웃으로 시작
 - 세션 복원: 창마다 위치 · 크기 · 레이아웃 · pane 위치 · 보기를 2초 지연으로 저장. 강제 종료 · 정전 뒤 다음 실행 때 배너 "직전에 비정상 종료된 창 n개를 복원할까요?" [복원] = 창마다 새 프로세스로 복원, [버리기] = 파일 삭제
@@ -354,13 +360,13 @@ pwsh -NoProfile -File tools/check.ps1 -SkipTests  # cargo test 생략 (빠른 �
 
 | 소스 검사 | 기준 |
 | --- | --- |
-| 네트워크 API (`WinHttp` · `WinInet` · `WSAStartup` · `TcpStream` · `UdpSocket` · `TcpListener`, `Win32_Networking` 기능, HTTP crate) | 0건 (AC-34-4) |
+| 네트워크 API (`WinHttp` · `WinInet` · `WSAStartup` · `TcpStream` · `UdpSocket` · `TcpListener`, `Win32_Networking` 기능, HTTP crate) | `crates/winder-shell/src/updater.rs` (자동 업데이트, HTTPS github.com) 에만 (AC-34-4, 5 사이클 변경) |
 | `HKEY_LOCAL_MACHINE` | 0건, 읽기 전용 줄만 `check:allow-hklm-read` 표시로 허용 (NFR-13) |
 | 키보드 훅 (`WH_KEYBOARD` · `WH_KEYBOARD_LL` · `SetWindowsHookEx`) | 0건 (NFR-18) |
 | 구조 | `winder-core` 의 `windows` 의존 없음, `winder-core` · `winder-app` 은 `#![forbid(unsafe_code)]` |
 | 색 상수 | `crates/winder-core/src/theme*` 밖에 없음 (AC-25-2) |
 | 파일 열거 · 파일 조작 · 썸네일 · 미리보기 · 검색 · 경로 해석 API (U2 추가: 검색 결과 위치 · 검색어 해석 · 색인 관리자 · `ParseDisplayName`) | `winder-ui` · `winder-app` 에 없음, `winder-shell` 은 `check:worker-module` 표시 모듈에만 (AC-33-4) |
-| 레지스트리 쓰기 API (`RegSetValue*` · `RegCreateKey*` · `RegDelete*` · `SHSetValue*` 등) | `crates/winder-shell/src/registry.rs` 에만 (NFR-13, U2 추가). 주석 줄은 보지 않음 |
+| 레지스트리 쓰기 API (`RegSetValue*` · `RegCreateKey*` · `RegDelete*` · `SHSetValue*` 등) | `crates/winder-shell/src/registry.rs` 에만 (NFR-13, U2 추가). 주석 줄은 보지 않음. Win+E 쓰기도 이 파일의 전용 함수 (허용 키 목록 검사) |
 | 파일 복사 · 이동 · 삭제 API (`CopyFile*` · `MoveFile*` · `DeleteFile*` · `RemoveDirectory*` · `SHFileOperation*` · `std::fs::{copy, rename, remove_*}` 등) | 모든 crate 에서 0건 (AC-04-5, U3 추가). 예외 = Winder 자체 파일 (`winder-shell` 의 log · settings · session) 줄 끝 `check:allow-own-file` 표시, 시험, debug 검증 도구 |
 | `IFileOperation` · `PerformOperations` | 첫 15줄에 `check:fileop-module` 표시가 있는 `crates/winder-shell/src/` 모듈에만 (U3 추가: `fileop.rs` · `recycle.rs`) |
 
@@ -515,7 +521,7 @@ cargo run -p winder-app -- --verify "TV-01,TV-05"   # 목록 (tv01 · 1 형식�
 | 상주 프로세스 | 같은 exe 를 `--hotkey-agent` 로 실행한 프로세스, 사용자 세션당 1개, 보이는 창 없음, `RegisterHotKey` 만 사용 (키보드 훅 없음) |
 | 자동 시작 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 의 `Winder` 값 = `"<winder.exe 전체 경로>" --hotkey-agent` |
 | 켜기 전 값 | 켜기 직전 `Winder` 값 상태를 `HKCU\Software\Winder` 의 `HotkeyBackup` 에 보관, 끄기 때 그 상태로 되돌림 |
-| U1 에서 켜는 방법 | 설정 화면 없음 (U6). debug 검증 메뉴 TV-02 가 잠깐 켰다가 끔 |
+| 켜는 방법 | 설정 창 [일반] "실행 단축키 사용" (U6). debug 검증 메뉴 TV-02 는 잠깐 켰다가 끔 |
 
 Run 값에는 exe 의 절대 경로가 들어갑니다. 켜 둔 채 exe 를 옮기거나 지우면 로그온 때 상주 프로세스가 뜨지 않고, 옮긴 exe 를 실행하면 "실행 단축키가 다른 위치의 Winder 에 연결되어 있습니다" 배너가 나옵니다 (자동 수정 없음).
 
@@ -565,9 +571,10 @@ exe 를 이미 지웠다면 아래 순서로 직접 되돌립니다.
 | 경로 | 내용 |
 | --- | --- |
 | `crates/winder-core` | 순수 로직 (Windows 의존 · `unsafe` 없음): 상태 · 명령 · 작업 모델, 주소 입력 분류 · 자동 완성 범위, 이동 기록, 보기 상태, 이름 필터, 검색 단계, 단축키 표, 문자열 표, 실행 단축키 엔진, 로그 형식, 팔레트, 파일 조작 판정 (단추 활성 · 이름 검사 · 드롭 허용 · 실행 취소 경로) |
-| `crates/winder-shell` | Win32 · COM 연동 (`unsafe` 격리): 오류 경계, Logger, TaskRunner, 경로 해석 · 하위 폴더 · 드라이브 종류, 색인 검색 준비, 표시 옵션, 새 창 실행, 레지스트리, 상주 프로세스, 휴지통, 메뉴, 파일 조작 (`IFileOperation`) · 클립보드 · 드래그 · 드롭 · 프로세스 참조 |
+| `crates/winder-shell` | Win32 · COM 연동 (`unsafe` 격리): 오류 경계, Logger, TaskRunner, 경로 해석 · 하위 폴더 · 드라이브 종류, 색인 검색 준비, 표시 옵션, 새 창 실행, 레지스트리, 상주 프로세스, 휴지통, 메뉴, 파일 조작 (`IFileOperation`) · 클립보드 · 드래그 · 드롭 · 프로세스 참조, 자동 업데이트 (`updater.rs`), Win+E (`win_e.rs`) |
 | `crates/winder-ui` | 창 · 렌더: 주 창, pane 머리 줄 (이동 버튼 · 주소창 · 검색창), 명령 모음, 기본 보기 · 폴더 트리 호스트, 키 처리, 위치 감시, 칼럼뷰 (Direct2D · 작업 스레드 그래픽 장치 준비 · 열 폴더 감시), 미리보기 · 세부 정보 창, 명령 모음 파일 단추 · 셸 실행 취소 명령 |
 | `crates/winder-app` | 진입점 `winder.exe`: 시작 순서, 명령줄, 시작 측정 · 폴더 측정 · 파일 조작 측정, debug 검증 실행기, 매니페스트 |
-| `tools/` | `check.ps1` (검사), `measure-startup.ps1` (시작 시간 측정), `measure-folder.ps1` (폴더 측정), `measure-ops.ps1` (파일 조작 측정) |
+| `tools/` | `check.ps1` (검사), `measure-startup.ps1` (시작 시간 측정), `measure-folder.ps1` (폴더 측정), `measure-ops.ps1` (파일 조작 측정), `make-icon.ps1` (아이콘), `publish-public.ps1` (공개 저장소 게시) |
+| `installer/` · `.github/workflows/` | 설치 파일 스크립트 (`winder.iss`), CI (`ci.yml`) · 릴리스 빌드 (`release.yml`) |
 | `aidlc-docs/` | 설계 · 계획 문서 (AI-DLC). crate 별 요약 = `aidlc-docs/construction/foundation/code/` (U1), `aidlc-docs/construction/navigation/code/` (U2), `aidlc-docs/construction/file-operations/code/` (U3) |
 | `spikes/` | Phase S 기술 검증 스파이크 (일회용, workspace 밖) |
