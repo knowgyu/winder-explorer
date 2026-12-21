@@ -2249,9 +2249,10 @@ pub(crate) fn dispatch(inner: &Inner, command: Command) {
         ops_measure::command(inner, &command);
         // U4 (C12 → D): 칼럼뷰 측정 지점. 보기만 한다.
         column_measure::command(inner, &command);
+        let resizing = matches!(command, Command::DragSplitter(_) | Command::SetLayout(_));
         let effects = reduce(&mut inner.state.borrow_mut(), command);
         for effect in effects {
-            execute(inner, effect);
+            execute(inner, effect, resizing);
         }
     }
     inner.reducing.set(false);
@@ -2266,7 +2267,7 @@ pub(crate) fn dispatch(inner: &Inner, command: Command) {
     }
 }
 
-fn execute(inner: &Inner, effect: Effect) {
+fn execute(inner: &Inner, effect: Effect, resizing: bool) {
     // U3 (O12): 조작 요청 기억 (C1) · 측정 지점 (D). 보기만 한다.
     ops::observe_effect(inner, &effect);
     ops_measure::effect(inner, &effect);
@@ -2410,7 +2411,7 @@ fn execute(inner: &Inner, effect: Effect) {
         Effect::ShowPane(pane) => split_ui::show_pane(inner, pane),
         Effect::ParkPane(pane) => split_ui::park_pane(inner, pane),
         Effect::FocusPane(pane) => split_ui::focus_pane(inner, pane),
-        Effect::Relayout => split_ui::relayout(inner),
+        Effect::Relayout => split_ui::relayout(inner, resizing),
         // U6 설정 · 세션 (LC-59 ~ 61).
         Effect::ShowSettings
         | Effect::WriteSettings(_)
@@ -2823,6 +2824,10 @@ fn tree_rect(inner: &Inner) -> Rect {
 
 /// 배치 계산 ([`crate::layout`]) → 창 이동. 빌림 없이 창을 옮긴다 (WM_SIZE 가 동기로 온다).
 fn layout(inner: &Inner) {
+    layout_panes(inner, false);
+}
+
+fn layout_panes(inner: &Inner, resizing: bool) {
     if inner.destroyed.get() {
         return;
     }
@@ -2851,6 +2856,24 @@ fn layout(inner: &Inner) {
     if let Some(tree) = inner.tree() {
         tree.set_rect(tree_area);
     }
+    if !resizing {
+        split_ui::cancel_resizes(inner);
+    }
+    // 연속 배치 (경계 끌기 · 레이아웃 바꾸기) 중에는 활성 pane 만 바로 옮기고, 보이는 다른 pane 의 머리 줄 ·
+    // 기본 보기는 pane 대기열로 미룬다 (앱 메시지 1개에 pane 1개, 실행 때 최신 배치를 읽음).
+    let active = inner.active();
+    let deferred: Vec<PaneId> = if resizing {
+        computed
+            .panes
+            .iter()
+            .enumerate()
+            .filter(|(_, rects)| !rects.area.is_empty())
+            .filter_map(|(i, _)| u8::try_from(i).ok().map(PaneId))
+            .filter(|&pane| pane != active)
+            .collect()
+    } else {
+        Vec::new()
+    };
     let placements: Vec<PanePlacement> = {
         let mut panes = inner.panes.borrow_mut();
         // U5: 보이지 않는 (숨긴) pane = 빈 사각형 (머리 줄 · 띠 숨김, 셸 보기는 해제돼 없음).
@@ -2879,7 +2902,7 @@ fn layout(inner: &Inner) {
             })
             .collect()
     };
-    layout_input_widgets(inner, &computed.panes, dpi);
+    layout_input_widgets(inner, &computed.panes, dpi, &deferred);
     for pane in placements {
         match pane.rects.strip {
             Some(area) if pane.strip_visible => {
@@ -2895,10 +2918,15 @@ fn layout(inner: &Inner) {
             } else {
                 pane.rects.content
             };
-            browser.set_rect(rect);
+            if pane.default_hidden || rect.is_empty() || !deferred.contains(&pane.pane) {
+                browser.set_rect(rect);
+            }
         }
         // U4 (C12 → UC): 칼럼뷰 창 배치.
         column_ui::layout(inner, pane.pane, pane.rects.content);
+    }
+    for pane in deferred {
+        split_ui::schedule_resize(inner, pane);
     }
     // U4 (C12 → UP): 오른쪽 패널 · 경계 배치.
     preview_ui::layout(inner, &computed);
@@ -3321,9 +3349,15 @@ fn add_input_widgets(inner: &Inner, hwnd: HWND, pane: PaneId) -> AppResult<()> {
     {
         let mut input = inner.input.borrow_mut();
         let at = input.headers.partition_point(|h| h.pane < pane);
-        input.headers.insert(at, header);
+        input.headers.insert(at, header.clone());
     }
-    set_input_fonts(inner);
+    // 기존 머리 줄에는 이미 같은 글꼴이 적용돼 있다.
+    inner.with_font(|font| {
+        if let Some(font) = font {
+            header.address.set_font(font);
+            header.search.set_font(font);
+        }
+    });
     Ok(())
 }
 
@@ -3408,27 +3442,39 @@ fn set_input_fonts(inner: &Inner) {
 }
 
 /// 머리 줄 배치: [이동 버튼][주소창 ......][검색창] (검색창 = 머리 줄 1/3, 120 ~ 260 DIP).
-fn layout_input_widgets(inner: &Inner, panes: &[PaneRects], dpi: u32) {
+/// `skip` = 나중에 [`layout_pane_header`] 로 배치할 pane.
+fn layout_input_widgets(inner: &Inner, panes: &[PaneRects], dpi: u32, skip: &[PaneId]) {
     let headers = input_headers(inner);
-    for header in &headers {
+    for header in headers.iter().filter(|h| !skip.contains(&h.pane)) {
         // U5: 보이지 않는 pane 머리 줄 = 빈 사각형.
         let area = panes
             .get(usize::from(header.pane.0))
             .map(|r| r.header)
             .unwrap_or_default();
-        let slots = crate::layout::header_slots(
-            area,
-            scale(HEADER_PAD_DIP, dpi),
-            NavButtons::width(dpi),
-            (
-                scale(search_box::MIN_WIDTH_DIP, dpi),
-                scale(search_box::MAX_WIDTH_DIP, dpi),
-            ),
-        );
-        header.nav.layout(slots.nav, dpi);
-        header.address.layout(slots.address, dpi);
-        header.search.layout(slots.search, dpi);
+        place_header(header, area, dpi);
     }
+}
+
+/// pane 1개의 머리 줄 배치 (미뤄 둔 배치, [`split_ui`] 대기열).
+fn layout_pane_header(inner: &Inner, pane: PaneId, area: Rect) {
+    if let Some(header) = input_header(inner, pane) {
+        place_header(&header, area, inner.dpi());
+    }
+}
+
+fn place_header(header: &PaneHeader, area: Rect, dpi: u32) {
+    let slots = crate::layout::header_slots(
+        area,
+        scale(HEADER_PAD_DIP, dpi),
+        NavButtons::width(dpi),
+        (
+            scale(search_box::MIN_WIDTH_DIP, dpi),
+            scale(search_box::MAX_WIDTH_DIP, dpi),
+        ),
+    );
+    header.nav.layout(slots.nav, dpi);
+    header.address.layout(slots.address, dpi);
+    header.search.layout(slots.search, dpi);
 }
 
 /// 상태 → pane 머리 줄 (바뀐 것만, 화면 반영마다).

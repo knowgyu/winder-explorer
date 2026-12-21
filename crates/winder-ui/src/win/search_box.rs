@@ -139,6 +139,10 @@ impl SearchBox {
     /// 배치 (주 창 좌표).
     pub(crate) fn layout(&self, rect: Rect, dpi: u32) {
         place(self.host, rect);
+        // 가려진 자식은 기존 크기를 유지하고 다시 보일 때 배치한다.
+        if rect.is_empty() {
+            return;
+        }
         let pad = scale(PADDING_DIP, dpi);
         let height = scale(EDIT_HEIGHT_DIP, dpi).min(rect.height());
         let top = ((rect.height() - height) / 2).max(0);

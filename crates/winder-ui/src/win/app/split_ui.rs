@@ -29,7 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{
-    Inner, PaneUi, column_ui, computed_layout, create_window, dispatch, focus_content, layout,
+    Inner, PaneUi, column_ui, computed_layout, create_window, dispatch, focus_content,
     show_default_view,
 };
 use crate::geometry::{Rect, scale};
@@ -48,6 +48,8 @@ pub(crate) const SPLITTER_LIVE: bool = false;
 enum Job {
     /// 셸 보기 · 칼럼뷰 창 해제.
     Release(PaneId),
+    /// 연속 배치 중 미룬 비활성 pane 의 머리 줄 · 기본 보기 배치 (실행 때 최신 사각형).
+    Resize(PaneId),
     /// 셸 보기 만들기 (pane 의 보존 보기, 첫 이동 없음).
     Create(PaneId),
     /// 방금 만든 셸 보기의 첫 이동 (pane 의 보존 위치, D-U5-02).
@@ -115,14 +117,67 @@ pub(crate) fn park_pane(inner: &Inner, pane: PaneId) {
     post(inner);
 }
 
+// 좌표를 복사하지 않고 실행 시 최신 배치를 읽는다. 연속 입력 중 대기열은 pane당 한 건이다.
+impl SplitUi {
+    fn queue_resize(&mut self, pane: PaneId) {
+        if !self.jobs.contains(&Job::Resize(pane)) {
+            // 기존 보기 위치부터 맞춰 새 보기 초기화 동안 가려지지 않게 한다.
+            let at = self
+                .jobs
+                .iter()
+                .position(|job| matches!(job, Job::Create(_) | Job::Navigate(_)))
+                .unwrap_or(self.jobs.len());
+            self.jobs.insert(at, Job::Resize(pane));
+        }
+    }
+    fn cancel_resizes(&mut self) {
+        self.jobs.retain(|job| !matches!(job, Job::Resize(_)));
+    }
+}
+
+pub(super) fn cancel_resizes(inner: &Inner) {
+    inner.split_ui.borrow_mut().cancel_resizes();
+}
+
+pub(super) fn schedule_resize(inner: &Inner, pane: PaneId) {
+    inner.split_ui.borrow_mut().queue_resize(pane);
+    post(inner);
+}
+
+/// 미뤄 둔 pane 배치: 머리 줄 + 기본 보기 (마지막 [`super::layout_panes`] 가 남긴 사각형).
+fn resize(inner: &Inner, pane: PaneId) {
+    if inner.destroyed.get() {
+        return;
+    }
+    let target = inner
+        .panes
+        .borrow()
+        .iter()
+        .find(|p| p.id == pane)
+        .and_then(|p| {
+            let rects = p.rects?;
+            let browser = p.browsers.current().filter(|_| !p.default_hidden).cloned();
+            Some((rects, browser))
+        });
+    let Some((rects, browser)) = target else {
+        return;
+    };
+    super::layout_pane_header(inner, pane, rects.header);
+    if let Some(browser) = browser
+        && !rects.content.is_empty()
+    {
+        browser.set_rect(rects.content);
+    }
+}
+
 fn post(inner: &Inner) {
     let mut ui = inner.split_ui.borrow_mut();
     if ui.posted || ui.jobs.is_empty() {
         return;
     }
-    ui.posted = true;
-    // SAFETY: 우리 주 창에 앱 메시지.
-    let _ = unsafe { PostMessageW(Some(inner.hwnd.get()), WM_APP_SPLIT, WPARAM(0), LPARAM(0)) };
+    // SAFETY: 우리 주 창에 앱 메시지. 게시 실패 시 다음 요청에서 재시도한다.
+    ui.posted =
+        unsafe { PostMessageW(Some(inner.hwnd.get()), WM_APP_SPLIT, WPARAM(0), LPARAM(0)) }.is_ok();
 }
 
 /// `WM_APP_SPLIT`: 대기열 일 1개 처리 → 남았으면 다음 메시지.
@@ -133,6 +188,7 @@ pub(crate) fn on_job(inner: &Inner) {
         ui.jobs.pop_front()
     };
     match job {
+        Some(Job::Resize(pane)) => resize(inner, pane),
         Some(Job::Release(pane)) => release(inner, pane),
         Some(Job::Create(pane)) => create(inner, pane),
         Some(Job::Navigate(pane)) => first_navigate(inner, pane),
@@ -306,8 +362,8 @@ pub(crate) fn focus_pane(inner: &Inner, pane: PaneId) {
 }
 
 /// `Effect::Relayout`: 다시 배치 + 활성 테두리 다시 그림.
-pub(crate) fn relayout(inner: &Inner) {
-    layout(inner);
+pub(crate) fn relayout(inner: &Inner, resizing: bool) {
+    super::layout_panes(inner, resizing);
     // 새 셸 뷰 초기화 전에 이미 배치된 영역을 보여 준다. 비율 변경은 통상 페인트 큐에 맡긴다.
     let creating = inner
         .split_ui
@@ -650,5 +706,26 @@ pub(crate) fn teardown(inner: &Inner) {
     ui.jobs.clear();
     if let Some(drag) = ui.drag.take() {
         destroy_ghost(drag.ghost);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resize_burst_coalesces_without_reordering_shell_jobs() {
+        let mut ui = SplitUi::default();
+        ui.jobs.push_back(Job::Create(PaneId(0)));
+        for _ in 0..60 {
+            for n in 1..4 {
+                ui.queue_resize(PaneId(n));
+            }
+        }
+        assert_eq!(ui.jobs.len(), 4);
+        assert_eq!(ui.jobs[0], Job::Resize(PaneId(1)));
+        ui.jobs.push_back(Job::Navigate(PaneId(0)));
+        ui.cancel_resizes();
+        assert_eq!(ui.jobs, [Job::Create(PaneId(0)), Job::Navigate(PaneId(0))]);
     }
 }

@@ -53,3 +53,15 @@ git push origin v0.1.0
 - 공개 커밋 14069bd, 개발 커밋 e987063
 - Release workflow 성공, CI 성공, SHA-256 일치, 실행 확인
 - 게시 2026-12-11T08:52:39Z (Latest)
+
+## v1.0.0 (2026-12-21)
+
+- 공개 커밋 af3e4e8 · 태그 v1.0.0 (개발 3daf235), Release 워크플로 50794285582 성공
+- 받은 설치 파일 · portable SHA-256 과 `winder-update.txt` 일치, portable 실행 확인 → 게시 2026-12-21T11:55:08Z (Latest)
+- 개발 저장소 (private) 에는 태그 · 릴리스를 만들지 않음
+
+## v1.0.1 (2026-12-22)
+
+- 분할 보기 성능 수정 릴리스 (개발 커밋 0d3b33a + 버전 변경)
+- `tools/check.ps1` 통과 (자동 시험 778개 통과, 수동 7개 제외), `cargo build --workspace --release --locked` 성공
+- 개발 저장소 (private) main · `v1.0.1` push, `tools/publish-public.ps1 -Tag v1.0.1` 로 공개 저장소 push, 두 저장소 모두 Release 워크플로 → 해시 확인 → 게시
