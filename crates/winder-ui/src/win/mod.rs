@@ -433,6 +433,29 @@ pub(crate) fn place(hwnd: HWND, rect: Rect) {
     if hwnd.is_invalid() {
         return;
     }
+    // MoveWindow(..., true)는 크기가 같아도 동기식으로 다시 그릴 수 있다.
+    use windows::Win32::{
+        Foundation::POINT,
+        Graphics::Gdi::ScreenToClient,
+        UI::WindowsAndMessaging::{GetParent, GetWindowRect},
+    };
+    let mut bounds = RECT::default();
+    // SAFETY: 자식 창 위치를 지역 변수에 받아 부모 좌표로 비교한다. 조회 실패 시 원래 배치를 수행한다.
+    unsafe {
+        if GetWindowRect(hwnd, &mut bounds).is_ok()
+            && bounds.right - bounds.left == rect.width()
+            && bounds.bottom - bounds.top == rect.height()
+            && let Ok(parent) = GetParent(hwnd)
+        {
+            let mut pt = POINT {
+                x: bounds.left,
+                y: bounds.top,
+            };
+            if ScreenToClient(parent, &mut pt).as_bool() && pt.x == rect.left && pt.y == rect.top {
+                return;
+            }
+        }
+    }
     // SAFETY: 우리 자식 창 (없어진 창이면 실패를 무시), 다시 그림.
     let _ = unsafe { MoveWindow(hwnd, rect.left, rect.top, rect.width(), rect.height(), true) };
 }
@@ -440,6 +463,13 @@ pub(crate) fn place(hwnd: HWND, rect: Rect) {
 /// 보이기 · 감추기 (활성화하지 않음).
 pub(crate) fn set_visible(hwnd: HWND, visible: bool) {
     if hwnd.is_invalid() {
+        return;
+    }
+    // 부모가 감춰져 있어도 자식 자체의 표시 상태를 비교한다.
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetWindowLongW, WS_VISIBLE};
+    // SAFETY: 이 UI 스레드가 소유한 자식 창의 스타일 조회.
+    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+    if style != 0 && (style & WS_VISIBLE.0 != 0) == visible {
         return;
     }
     // SAFETY: 우리 창 핸들, 문서화된 표시 명령.

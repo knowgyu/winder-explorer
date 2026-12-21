@@ -201,6 +201,8 @@ pub enum CandidateKind {
     Known,
     /// 드라이브 뿌리.
     Drive,
+    Tab(usize),
+    Command(crate::keymap::KeyAction),
 }
 
 /// 빠른 이동 후보.
@@ -237,7 +239,11 @@ pub fn candidates(
         });
     };
     for path in pinned {
-        push(path, leaf_name(path).to_owned(), CandidateKind::Pinned);
+        let label = known
+            .iter()
+            .find(|(p, _)| same_path(p, path))
+            .map_or_else(|| leaf_name(path).to_owned(), |(_, name)| name.clone());
+        push(path, label, CandidateKind::Pinned);
     }
     for (path, name) in known {
         push(path, name.clone(), CandidateKind::Known);
@@ -267,64 +273,181 @@ pub fn candidates(
 /// 일치 단계 (작을수록 앞, FR-48).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MatchTier {
+    Exact,
     /// 이름 앞부분.
     NamePrefix,
     /// 이름에 연속 포함.
     NameContains,
+    InitialPrefix,
+    InitialContains,
     /// 이름에 글자 순서대로.
     NameFuzzy,
     /// 경로에 글자 순서대로.
     PathFuzzy,
 }
 
-/// `needle` 글자가 `hay` 에 순서대로 나타나는지 (둘 다 소문자로 넘긴다).
-fn subsequence(needle: &str, hay: &str) -> bool {
-    let mut chars = hay.chars();
-    needle.chars().all(|n| chars.any(|h| h == n))
+// Unicode 한글 초성 순서에 대응하는 호환 자모. 초성 하나에 중성 21 × 종성 28개.
+const SYLLABLES_PER_INITIAL: usize = 21 * 28;
+const INITIALS: [char; 19] = [
+    '\u{3131}', '\u{3132}', '\u{3134}', '\u{3137}', '\u{3138}', '\u{3139}', '\u{3141}', '\u{3142}',
+    '\u{3143}', '\u{3145}', '\u{3146}', '\u{3147}', '\u{3148}', '\u{3149}', '\u{314a}', '\u{314b}',
+    '\u{314c}', '\u{314d}', '\u{314e}',
+];
+
+fn initial(c: char) -> char {
+    match c {
+        '\u{ac00}'..='\u{d7a3}' => {
+            INITIALS[(c as usize - '\u{ac00}' as usize) / SYLLABLES_PER_INITIAL]
+        }
+        '\u{1100}'..='\u{1112}' => INITIALS[c as usize - '\u{1100}' as usize],
+        _ => c,
+    }
 }
 
-/// 입력 `query` 와 후보의 일치 단계 (대소문자 무시, 공백 무시). 빈 입력 = 모두 [`MatchTier::NamePrefix`].
-pub fn match_tier(query: &str, candidate: &Candidate) -> Option<MatchTier> {
-    let q: String = query
-        .chars()
+fn matches_char(q: char, c: char) -> bool {
+    q == c || (INITIALS.contains(&q) && q == initial(c))
+}
+
+fn subsequence(q: &[char], hay: &str) -> bool {
+    let mut chars = hay.chars().flat_map(char::to_lowercase);
+    q.iter().all(|&n| chars.any(|h| matches_char(n, h)))
+}
+
+fn normalized(s: &str) -> Vec<char> {
+    s.chars()
         .filter(|c| !c.is_whitespace())
-        .collect::<String>()
-        .to_lowercase();
+        .flat_map(char::to_lowercase)
+        .map(|c| {
+            if ('\u{1100}'..='\u{1112}').contains(&c) {
+                initial(c)
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+fn tier(q: &[char], candidate: &Candidate) -> Option<MatchTier> {
+    use MatchTier::*;
     if q.is_empty() {
-        return Some(MatchTier::NamePrefix);
+        return Some(NamePrefix);
     }
-    let name = candidate.name.to_lowercase();
-    if name.starts_with(&q) {
-        Some(MatchTier::NamePrefix)
-    } else if name.contains(&q) {
-        Some(MatchTier::NameContains)
-    } else if subsequence(&q, &name) {
-        Some(MatchTier::NameFuzzy)
-    } else if subsequence(&q, &candidate.path.to_lowercase()) {
-        Some(MatchTier::PathFuzzy)
+    let name = normalized(&candidate.name);
+    if name == q {
+        return Some(Exact);
+    }
+    if name.starts_with(q) {
+        return Some(NamePrefix);
+    }
+    if name.windows(q.len()).any(|w| w == q) {
+        return Some(NameContains);
+    }
+    if q.iter().any(|c| INITIALS.contains(c))
+        && let Some(pos) = name
+            .windows(q.len())
+            .position(|w| q.iter().zip(w).all(|(&a, &b)| matches_char(a, b)))
+    {
+        return Some(if pos == 0 {
+            InitialPrefix
+        } else {
+            InitialContains
+        });
+    }
+    if subsequence(q, &candidate.name) {
+        Some(NameFuzzy)
+    } else if subsequence(q, &candidate.path) {
+        Some(PathFuzzy)
     } else {
         None
     }
 }
 
-/// 순위 (FR-48): 일치하는 후보 번호를 단계 → 점수 (높은 순) → 경로 길이 → 경로 순으로 최대 `limit` 개.
-/// 빈 입력 = 점수가 있는 후보 (최근 순) 다음 고정 · 알려진 폴더 · 드라이브 (목록 순).
+pub fn match_tier(query: &str, candidate: &Candidate) -> Option<MatchTier> {
+    tier(&normalized(query), candidate)
+}
+
+/// 빈 입력은 기존 폴더 순서 유지. @는 탭, >는 명령, 나머지는 폴더와 탭.
 pub fn rank(query: &str, list: &[Candidate], limit: usize) -> Vec<usize> {
-    let mut hits: Vec<(MatchTier, usize)> = list
+    use CandidateKind::*;
+    let raw = query.trim();
+    let prefix = raw.chars().next().filter(|c| matches!(c, '@' | '>'));
+    let q = normalized(if prefix.is_some() { &raw[1..] } else { raw });
+    let mut hits: Vec<_> = list
         .iter()
         .enumerate()
-        .filter_map(|(i, c)| match_tier(query, c).map(|tier| (tier, i)))
+        .filter_map(|(i, c)| {
+            let include = match prefix {
+                Some('>') => matches!(c.kind, Command(_)),
+                Some('@') => matches!(c.kind, Tab(_)),
+                _ => !matches!(c.kind, Command(_)) && (!q.is_empty() || !matches!(c.kind, Tab(_))),
+            };
+            if !include {
+                return None;
+            }
+            tier(&q, c).map(|t| (t, i))
+        })
         .collect();
     hits.sort_by(|(ta, a), (tb, b)| {
         let (ca, cb) = (&list[*a], &list[*b]);
         ta.cmp(tb)
-            .then(cb.frecency.total_cmp(&ca.frecency))
-            .then(if query.trim().is_empty() {
-                a.cmp(b)
-            } else {
-                ca.path.len().cmp(&cb.path.len())
+            .then_with(|| matches!(cb.kind, Tab(_)).cmp(&matches!(ca.kind, Tab(_))))
+            .then_with(|| cb.frecency.total_cmp(&ca.frecency))
+            .then_with(|| {
+                if q.is_empty() {
+                    a.cmp(b)
+                } else {
+                    ca.path
+                        .len()
+                        .cmp(&cb.path.len())
+                        .then(ca.path.cmp(&cb.path))
+                }
             })
-            .then(ca.path.cmp(&cb.path))
     });
     hits.into_iter().take(limit).map(|(_, i)| i).collect()
+}
+
+/// 팔레트에는 보기와 탐색 명령만 표시한다.
+pub fn commands(map: &crate::keymap::Keymap) -> Vec<Candidate> {
+    use crate::keymap::KeyAction::*;
+    use crate::settings::{action_label, chord_text};
+    let mut list = Vec::new();
+    for action in crate::settings::default_actions() {
+        if !matches!(
+            action,
+            OpenSettings
+                | NewTab
+                | ReopenTab
+                | NewWindow
+                | Refresh
+                | ToggleSidebar
+                | TogglePreviewPane
+                | ToggleDetailsPane
+                | SetLayout(_)
+                | SetViewMode(_)
+                | ViewColumn
+                | Back
+                | Forward
+                | Up
+                | FocusAddress
+                | FocusSearch
+                | CycleTab { .. }
+                | CyclePane { .. }
+        ) {
+            continue;
+        }
+        let path = map
+            .bindings()
+            .iter()
+            .filter(|b| b.action == action)
+            .map(|b| chord_text(b.chord))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        list.push(Candidate {
+            name: action_label(action),
+            path,
+            kind: CandidateKind::Command(action),
+            frecency: 0.0,
+        });
+    }
+    list
 }

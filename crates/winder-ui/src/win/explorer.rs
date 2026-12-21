@@ -915,6 +915,7 @@ impl ReleaseTiming {
 
 /// 기본 보기 1개 (pane 마다).
 pub(crate) struct ExplorerHost {
+    last_rect: Cell<Option<Rect>>,
     browser: IExplorerBrowser,
     cookie: u32,
     pane: PaneId,
@@ -1038,6 +1039,7 @@ impl ExplorerHost {
                 }
             };
             let host = Self {
+                last_rect: Cell::new(None),
                 browser,
                 cookie,
                 pane,
@@ -1063,8 +1065,13 @@ impl ExplorerHost {
 
     /// 위치 · 크기 (빈 사각형 = 감춤: 칼럼뷰 시험 패널을 보일 때).
     pub(crate) fn set_rect(&self, rect: Rect) {
-        // SAFETY: 살아 있는 보기, 지역 사각형.
-        let _ = unsafe { self.browser.SetRect(None, rect_to_win(rect)) };
+        if self.last_rect.replace(Some(rect)) == Some(rect) {
+            return;
+        }
+        // SAFETY: 살아 있는 보기, 지역 사각형. 실패하면 다음 배치 때 재시도한다.
+        if unsafe { self.browser.SetRect(None, rect_to_win(rect)) }.is_err() {
+            self.last_rect.set(None);
+        }
     }
 
     /// 지금 보기 창 (DefView, 이동마다 바뀔 수 있음).

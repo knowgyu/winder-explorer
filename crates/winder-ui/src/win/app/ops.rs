@@ -476,7 +476,71 @@ fn paste_key(inner: &Inner, msg: &MSG) -> bool {
     true
 }
 
-/// 창이 편집 상자 (`Edit` 클래스, 기본 보기 이름 편집 등) 인지.
+/// 현재 선택을 다른 패널로 복사하거나 이동한다.
+pub(super) fn transfer(inner: &Inner, moving: bool) {
+    use winder_core::{
+        fileop::{DropEffect, drop_request},
+        strings::{StrKey, text_with},
+    };
+    let pane = inner.active();
+    let Some(src) = selection(inner, pane) else {
+        return;
+    };
+    if src.items.is_empty() {
+        return;
+    }
+    let targets = inner.state.borrow().transfer_targets(&src);
+    let target = match targets.as_slice() {
+        [] => return,
+        [only] => only,
+        _ => {
+            let verb = if moving {
+                StrKey::MoveToPane
+            } else {
+                StrKey::CopyToPane
+            };
+            let entries: Vec<_> = targets
+                .iter()
+                .enumerate()
+                .map(|(i, (p, _, name))| {
+                    super::menu_item(
+                        i as u16 + 1,
+                        text_with(verb, &[&(p.0 + 1).to_string(), &name.replace('&', "&&")]),
+                        false,
+                    )
+                })
+                .collect();
+            let mut pt = windows::Win32::Foundation::POINT::default();
+            // SAFETY: 주 창의 화면 좌표 조회.
+            let _ =
+                unsafe { windows::Win32::Graphics::Gdi::ClientToScreen(inner.hwnd.get(), &mut pt) };
+            let Some(id) = super::popup_at(inner, pt.x + 40, pt.y + 80, &entries) else {
+                return;
+            };
+            let Some(target) = targets.get(usize::from(id) - 1) else {
+                return;
+            };
+            target
+        }
+    };
+    let effect = if moving {
+        DropEffect::Move
+    } else {
+        DropEffect::Copy
+    };
+    if let Some(req) = drop_request(
+        OpOrigin {
+            pane,
+            surface: src.surface,
+        },
+        &target.1,
+        src.items,
+        effect,
+    ) {
+        dispatch(inner, Command::FileOpRequested(req));
+    }
+}
+
 fn is_edit(hwnd: HWND) -> bool {
     let mut name = [0u16; 16];
     // SAFETY: 창 핸들 값으로 클래스 이름을 지역 버퍼에 읽는다 (길이 = 버퍼 크기).

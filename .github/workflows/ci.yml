@@ -2,7 +2,11 @@
 name: CI
 
 on:
+  workflow_call:
   push:
+    # 버전 태그에서는 release.yml이 이 검사를 호출한다.
+    branches: ['**']
+    tags-ignore: ['v*.*.*']
   pull_request:
 
 permissions:
@@ -16,17 +20,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Cache cargo registry and target
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-1.95.0-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-1.95.0-
-
       - name: Use a long-path temp folder (runner TEMP is an 8.3 short path, tests compare shell paths)
         shell: pwsh
         run: |
@@ -38,6 +31,13 @@ jobs:
           rustup toolchain install
           cargo --version
           cargo clippy --version
+
+      - name: Rust 의존성 캐시
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: windows-x64
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
 
       - name: Check (tools/check.ps1)
         shell: pwsh

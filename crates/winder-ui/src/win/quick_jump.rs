@@ -7,8 +7,8 @@
 
 use std::cell::RefCell;
 
-use winder_core::jump::{Candidate, JUMP_RESULTS, rank};
-use winder_core::strings::{StrKey, text};
+use winder_core::jump::{Candidate, CandidateKind, JUMP_RESULTS, rank};
+use winder_core::strings::{StrKey, text, text_with};
 use winder_core::theme::Palette;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
@@ -48,9 +48,12 @@ struct Popup {
     list: Vec<Candidate>,
     results: Vec<usize>,
     selected: usize,
+    capacity: usize,
+    first: usize,
     hover: Option<usize>,
     font: Option<GdiFont>,
     name_font: Option<GdiFont>,
+    icons: Option<GdiFont>,
     edit_brush: SolidBrush,
 }
 
@@ -70,6 +73,25 @@ pub(crate) fn open(owner: HWND, dpi: u32, palette: Palette, list: Vec<Candidate>
     }
 }
 
+fn popup_bounds(owner: RECT, work: RECT, dpi: u32) -> (i32, i32, i32, usize) {
+    let margin = scale(PAD_DIP, dpi);
+    let width = scale(WIDTH_DIP, dpi)
+        .min((owner.right - owner.left - 2 * margin).max(200))
+        .min((work.right - work.left - 2 * margin).max(1));
+    let left = work.left + margin;
+    let x = (owner.left + (owner.right - owner.left - width) / 2)
+        .clamp(left, (work.right - margin - width).max(left));
+    let top = work.top + margin;
+    let fixed = scale(EDIT_DIP + 3 * PAD_DIP, dpi) + 2;
+    let row = scale(ROW_DIP, dpi).max(1);
+    let capacity = ((work.bottom - margin - top - fixed) / row).clamp(1, JUMP_RESULTS as i32);
+    let y = (owner.top + scale(TOP_DIP, dpi)).clamp(
+        top,
+        (work.bottom - margin - fixed - capacity * row).max(top),
+    );
+    (x, y, width, capacity as usize)
+}
+
 fn create(
     owner: HWND,
     dpi: u32,
@@ -81,9 +103,23 @@ fn create(
     let mut owner_rect = RECT::default();
     // SAFETY: 우리 주 창, 지역 사각형.
     let _ = unsafe { GetWindowRect(owner, &mut owner_rect) };
-    let width = scale(WIDTH_DIP, dpi).min((owner_rect.right - owner_rect.left - 32).max(200));
-    let x = owner_rect.left + ((owner_rect.right - owner_rect.left - width) / 2).max(0);
-    let y = owner_rect.top + scale(TOP_DIP, dpi);
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: 주 창이 걸친 모니터의 작업 영역을 초기화한 구조체로 읽는다.
+    let work = unsafe {
+        let monitor = MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST);
+        if GetMonitorInfoW(monitor, &mut info).as_bool() {
+            info.rcWork
+        } else {
+            owner_rect
+        }
+    };
+    let (x, y, width, capacity) = popup_bounds(owner_rect, work, dpi);
     let class = HSTRING::from(CLASS);
     // SAFETY: 등록한 클래스, 소유 창 = 우리 주 창, 크기는 결과 수에 맞춰 아래에서 다시 정한다.
     let hwnd = unsafe {
@@ -140,7 +176,7 @@ fn create(
             Some(LPARAM(cue.as_ptr() as isize)),
         )
     };
-    let results = rank("", &list, JUMP_RESULTS);
+    let results = rank("", &list, list.len());
     POPUP.with(|p| {
         *p.borrow_mut() = Some(Popup {
             hwnd,
@@ -150,9 +186,12 @@ fn create(
             list,
             results,
             selected: 0,
+            capacity,
+            first: 0,
             hover: None,
             font,
             name_font,
+            icons: super::icon_button::icon_font(dpi, 16),
             edit_brush: SolidBrush::new(palette.background),
         });
     });
@@ -167,15 +206,18 @@ fn create(
 
 /// 결과 줄 수에 맞춰 높이 조정.
 fn resize(hwnd: HWND) {
-    let Some((dpi, rows)) = POPUP.with(|p| p.borrow().as_ref().map(|p| (p.dpi, p.results.len())))
-    else {
+    let Some((dpi, rows)) = POPUP.with(|p| {
+        p.borrow()
+            .as_ref()
+            .map(|p| (p.dpi, p.results.len().min(p.capacity)))
+    }) else {
         return;
     };
     let mut rect = RECT::default();
     // SAFETY: 우리 팝업, 지역 사각형.
     let _ = unsafe { GetWindowRect(hwnd, &mut rect) };
     let rows = rows.max(1) as i32;
-    let height = scale(EDIT_DIP + 3 * PAD_DIP + ROW_DIP * rows, dpi) + 2;
+    let height = scale(EDIT_DIP + 3 * PAD_DIP, dpi) + scale(ROW_DIP, dpi) * rows + 2;
     // SAFETY: 우리 팝업, 크기만 바꿈.
     unsafe {
         let _ = SetWindowPos(
@@ -202,9 +244,18 @@ pub(crate) fn close() {
 
 /// 주 메시지 루프: 입력 상자의 ↑ ↓ Enter Esc. 처리했으면 `true`.
 pub(crate) fn pre_translate(msg: &MSG) -> bool {
-    let Some(edit) = POPUP.with(|p| p.borrow().as_ref().map(|p| p.edit)) else {
+    let Some((edit, hwnd, capacity)) =
+        POPUP.with(|p| p.borrow().as_ref().map(|p| (p.edit, p.hwnd, p.capacity)))
+    else {
         return false;
     };
+    if (msg.hwnd == edit || msg.hwnd == hwnd)
+        && msg.message == windows::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL
+    {
+        let delta = (msg.wParam.0 >> 16) as i16;
+        move_selection(-i32::from(delta.signum()) * 3);
+        return true;
+    }
     if msg.hwnd != edit || msg.message != WM_KEYDOWN {
         return false;
     }
@@ -212,8 +263,8 @@ pub(crate) fn pre_translate(msg: &MSG) -> bool {
     match key {
         0x26 => move_selection(-1),
         0x28 => move_selection(1),
-        0x21 => move_selection(-(JUMP_RESULTS as i32)),
-        0x22 => move_selection(JUMP_RESULTS as i32),
+        0x21 => move_selection(-(capacity as i32)),
+        0x22 => move_selection(capacity as i32),
         0x0D => {
             // SAFETY: 현재 키보드 상태 읽기.
             let ctrl = unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0;
@@ -234,6 +285,10 @@ fn move_selection(delta: i32) {
         }
         let last = p.results.len() as i32 - 1;
         p.selected = (p.selected as i32 + delta).clamp(0, last) as usize;
+        p.first = p
+            .first
+            .clamp((p.selected + 1).saturating_sub(p.capacity), p.selected);
+        p.hover = None;
         Some(p.hwnd)
     });
     if let Some(hwnd) = hwnd {
@@ -244,18 +299,18 @@ fn move_selection(delta: i32) {
 
 /// 고르기 (`row` = 클릭한 줄, 없으면 선택 줄).
 fn choose(row: Option<usize>, new_tab: bool) {
-    let path = POPUP.with(|p| {
+    let candidate = POPUP.with(|p| {
         let p = p.borrow();
         let p = p.as_ref()?;
         let at = *p.results.get(row.unwrap_or(p.selected))?;
-        Some(p.list[at].path.clone())
+        Some(p.list[at].clone())
     });
-    let Some(path) = path else {
+    let Some(candidate) = candidate else {
         return;
     };
     close();
     if let Some(inner) = app::current() {
-        jump_ui::choose(&inner, path, new_tab);
+        jump_ui::choose(&inner, candidate, new_tab);
     }
 }
 
@@ -266,7 +321,8 @@ fn refilter(hwnd: HWND) {
     };
     POPUP.with(|p| {
         if let Some(p) = p.borrow_mut().as_mut() {
-            p.results = rank(&query, &p.list, JUMP_RESULTS);
+            p.results = rank(&query, &p.list, p.list.len());
+            p.first = 0;
             p.selected = 0;
             p.hover = None;
         }
@@ -284,7 +340,7 @@ fn row_at(y: i32) -> Option<usize> {
             return None;
         }
         let n = ((y - top) / row.max(1)) as usize;
-        (n < p.results.len()).then_some(n)
+        (n < p.capacity && n + p.first < p.results.len()).then_some(n + p.first)
     })
 }
 
@@ -306,6 +362,16 @@ fn paint(hwnd: HWND) {
             Rect::new(pad, top - pad / 2 - 1, client.right - pad, top - pad / 2),
             p.palette.separator,
         );
+        if p.results.len() > p.capacity {
+            let h = row * p.capacity as i32;
+            let length = (h * p.capacity as i32 / p.results.len() as i32).max(scale(16, p.dpi));
+            let y = top + (h - length) * p.first as i32 / (p.results.len() - p.capacity) as i32;
+            fill(
+                hdc,
+                Rect::new(client.right - scale(3, p.dpi), y, client.right, y + length),
+                p.palette.secondary_text,
+            );
+        }
         if p.results.is_empty() {
             draw_text(
                 hdc,
@@ -316,12 +382,18 @@ fn paint(hwnd: HWND) {
             );
             return;
         }
-        for (n, &at) in p.results.iter().enumerate() {
-            let y = top + n as i32 * row;
+        for (n, &at) in p.results.iter().enumerate().skip(p.first).take(p.capacity) {
+            let y = top + (n - p.first) as i32 * row;
             let line = Rect::new(pad / 2, y, client.right - pad / 2, y + row);
             let selected = n == p.selected;
             if selected {
-                fill(hdc, line, p.palette.hover);
+                super::icon_button::round_rect(
+                    hdc,
+                    line,
+                    scale(6, p.dpi),
+                    p.palette.active_row(),
+                    None,
+                );
                 fill(
                     hdc,
                     Rect::new(
@@ -333,21 +405,49 @@ fn paint(hwnd: HWND) {
                     p.palette.accent,
                 );
             } else if p.hover == Some(n) {
-                fill(hdc, line, p.palette.surface);
+                super::icon_button::round_rect(hdc, line, scale(6, p.dpi), p.palette.surface, None);
             }
             let candidate = &p.list[at];
+            let glyph = match candidate.kind {
+                CandidateKind::Tab(_) => "\u{E8A7}",
+                CandidateKind::Command(_) => "\u{E756}",
+                CandidateKind::Pinned => "\u{E718}",
+                CandidateKind::Drive => "\u{EDA2}",
+                CandidateKind::Recent => "\u{E823}",
+                CandidateKind::Known => "\u{E8B7}",
+            };
+            let start = scale(48, p.dpi);
+            super::text_with(
+                hdc,
+                glyph,
+                Rect::new(pad, y, start - pad / 2, y + row),
+                if selected {
+                    p.palette.accent
+                } else {
+                    p.palette.secondary_text
+                },
+                p.icons.as_ref(),
+                windows::Win32::Graphics::Gdi::DT_CENTER,
+            );
             let half = row / 2;
             draw_text(
                 hdc,
                 &candidate.name,
-                Rect::new(pad * 2, y + 2, client.right - pad, y + half + 2),
+                Rect::new(start, y + 2, client.right - pad, y + half + 2),
                 p.palette.text,
                 p.name_font.as_ref(),
             );
+            let detail = match candidate.kind {
+                CandidateKind::Tab(i) => {
+                    text_with(StrKey::JumpTab, &[&(i + 1).to_string(), &candidate.path])
+                }
+                CandidateKind::Command(_) => text_with(StrKey::JumpCommand, &[&candidate.path]),
+                _ => candidate.path.clone(),
+            };
             draw_text(
                 hdc,
-                &candidate.path,
-                Rect::new(pad * 2, y + half - 2, client.right - pad, y + row - 2),
+                &detail,
+                Rect::new(start, y + half - 2, client.right - pad, y + row - 2),
                 p.palette.secondary_text,
                 p.font.as_ref(),
             );
@@ -433,5 +533,39 @@ unsafe extern "system" fn popup_proc(
             LRESULT(0)
         }
         _ => default_proc(hwnd, msg, wparam, lparam),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn popup_stays_inside_work_area_at_high_dpi_and_negative_coordinates() {
+        for dpi in [96, 120, 144, 168, 192] {
+            let work = RECT {
+                left: -1280,
+                right: 0,
+                top: 0,
+                bottom: 680,
+            };
+            for top in [-200, 0, 510] {
+                let owner = RECT {
+                    left: -1620,
+                    right: -800,
+                    top,
+                    bottom: top + 760,
+                };
+                let (x, y, width, n) = popup_bounds(owner, work, dpi);
+                assert!(x >= work.left && x + width <= work.right);
+                assert!(
+                    y >= work.top
+                        && y + scale(EDIT_DIP + 3 * PAD_DIP, dpi)
+                            + scale(ROW_DIP, dpi) * n as i32
+                            + 2
+                            <= work.bottom
+                );
+                assert!((1..=JUMP_RESULTS).contains(&n));
+            }
+        }
     }
 }

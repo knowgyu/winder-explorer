@@ -787,6 +787,34 @@ impl WindowState {
         self.pane(self.active)
     }
 
+    /// 보이는 다른 패널의 붙여넣기 가능한 폴더. 칼럼뷰는 현재 열을 쓴다.
+    pub fn transfer_targets(&self, src: &SelectionSnapshot) -> Vec<(PaneId, ItemId, String)> {
+        if src.items.is_empty() {
+            return Vec::new();
+        }
+        self.panes
+            .iter()
+            .filter(|p| p.id != src.pane && self.layout.kind.shows(p.id))
+            .filter_map(|p| {
+                let folder = p
+                    .column
+                    .as_ref()
+                    .and_then(|m| m.active_column())
+                    .map_or(&p.location, |c| &c.folder);
+                match folder {
+                    Location::Item { id, name }
+                        if p.caps_at(folder).accepts_paste
+                            && !folder.same_place(&src.folder)
+                            && !src.items.contains(id) =>
+                    {
+                        Some((p.id, id.clone(), name.clone()))
+                    }
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
     fn pane_index(&self, id: PaneId) -> Option<usize> {
         self.panes.iter().position(|p| p.id == id)
     }
@@ -1089,6 +1117,10 @@ pub enum Command {
     // ---------- U15 탭 ----------
     /// 새 탭 (Ctrl+T, 활성 pane 위치 · 보기).
     NewTab,
+    ReopenTab,
+    DuplicateTab(usize),
+    TogglePin(usize),
+    MoveTab(usize, usize),
     /// 탭 닫기 (`None` = 지금 탭, 마지막 탭 = 창 닫기).
     CloseTab(Option<usize>),
     /// 탭 고르기 (`usize::MAX` = 마지막 탭).
@@ -1516,6 +1548,10 @@ pub fn reduce(state: &mut WindowState, command: Command) -> Vec<Effect> {
         Command::ResetSplitter(splitter) => split::reset(state, splitter, &mut fx),
         Command::ActivatePane { pane, focus } => split::activate(state, pane, focus, &mut fx),
         Command::CyclePane { reverse } => split::cycle(state, reverse, &mut fx),
+        Command::ReopenTab => tabs::restore(state, None, &mut fx),
+        Command::DuplicateTab(i) => tabs::restore(state, Some(i), &mut fx),
+        Command::TogglePin(i) => tabs::pin(state, i),
+        Command::MoveTab(i, j) => tabs::reorder(state, i, j),
         Command::NewTab => tabs::new_tab(state, &mut fx),
         Command::CloseTab(index) => {
             if tabs::close(state, index, &mut fx) {

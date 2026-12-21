@@ -212,7 +212,7 @@ fn paint(hwnd: HWND) {
                 .as_deref()
                 .is_some_and(|c| same_path(c, &item.path));
             if current {
-                round_fill(hdc, line, scale(8, s.dpi), palette.hover);
+                round_fill(hdc, line, scale(8, s.dpi), palette.active_row());
                 fill(
                     hdc,
                     Rect::new(
@@ -232,7 +232,11 @@ fn paint(hwnd: HWND) {
                 hdc,
                 &item.glyph.to_string(),
                 Rect::new(icon_left, y, icon_left + icon_w, y + row),
-                palette.text,
+                if current {
+                    palette.accent
+                } else {
+                    palette.secondary_text
+                },
                 s.icons.as_ref(),
             );
             let text_left = icon_left + icon_w + scale(10, s.dpi);

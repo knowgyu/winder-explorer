@@ -232,6 +232,9 @@ pub enum KeyAction {
     NewTab,
     /// 탭 닫기 (Ctrl+W, 마지막 탭 = 창 닫기).
     CloseTab,
+    CopyPane,
+    MovePane,
+    ReopenTab,
     /// 다음 · 이전 탭 (Ctrl+Tab · Ctrl+Shift+Tab).
     CycleTab {
         /// 이전 방향.
@@ -350,6 +353,16 @@ pub fn default_keymap() -> Keymap {
     use KeyCode::{Backspace, Delete, Enter, Escape, Function, Left, Letter, Right, Up};
     let global = || KeyContext::ALL.to_vec();
     let mut bindings = vec![
+        bind(
+            KeyChord::ctrl_alt(Function(5)),
+            vec![KeyContext::View, KeyContext::Column],
+            KeyAction::CopyPane,
+        ),
+        bind(
+            KeyChord::ctrl_alt(Function(6)),
+            vec![KeyContext::View, KeyContext::Column],
+            KeyAction::MovePane,
+        ),
         bind(KeyChord::alt(Left), global(), KeyAction::Back),
         bind(KeyChord::alt(Right), global(), KeyAction::Forward),
         bind(KeyChord::alt(Up), global(), KeyAction::Up),
@@ -398,6 +411,11 @@ pub fn default_keymap() -> Keymap {
         ),
         bind(KeyChord::ctrl(Letter('N')), global(), KeyAction::NewWindow),
         // U15 (FR-51): Ctrl+W = 탭 닫기 (마지막 탭이면 창 닫기, 탐색기 탭과 같음).
+        bind(
+            KeyChord::ctrl_shift(Letter('T')),
+            global(),
+            KeyAction::ReopenTab,
+        ),
         bind(KeyChord::ctrl(Letter('W')), global(), KeyAction::CloseTab),
         bind(
             KeyChord::plain(Function(6)),

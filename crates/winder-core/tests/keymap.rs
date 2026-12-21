@@ -32,6 +32,11 @@ fn the_default_keymap_has_no_conflicts() {
 #[test]
 fn global_keys_work_in_every_context() {
     let map = default_keymap();
+    global(
+        &map,
+        KeyChord::ctrl_shift(Letter('T')),
+        KeyAction::ReopenTab,
+    );
     global(&map, KeyChord::alt(Left), KeyAction::Back);
     global(&map, KeyChord::alt(Right), KeyAction::Forward);
     global(&map, KeyChord::alt(Up), KeyAction::Up);
@@ -366,4 +371,19 @@ fn split_keys_are_global_and_do_not_shadow_explorer_keys() {
         );
     }
     assert!(map.find_conflicts().is_empty());
+}
+
+#[test]
+fn transfer_shortcuts_only_work_in_file_views() {
+    let map = default_keymap();
+    for context in KeyContext::ALL {
+        for (n, action) in [(5, KeyAction::CopyPane), (6, KeyAction::MovePane)] {
+            let expected =
+                matches!(context, KeyContext::View | KeyContext::Column).then_some(action);
+            assert_eq!(
+                map.resolve(KeyChord::ctrl_alt(Function(n)), context),
+                expected
+            );
+        }
+    }
 }

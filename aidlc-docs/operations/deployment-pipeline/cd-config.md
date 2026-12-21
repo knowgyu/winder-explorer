@@ -4,19 +4,17 @@
 | --- | --- |
 | 파일 | `.github/workflows/release.yml` |
 | 트리거 | 태그 push `v*.*.*` (예: `v0.1.0`) |
-| 실행 환경 | GitHub 호스트 `windows-latest`, 툴체인 = `rust-toolchain.toml` |
-| 권한 | `contents: write` (Release 만들기), 그 밖 비밀값 없음 (`GITHUB_TOKEN` 만) |
+| 실행 환경 | 검사와 빌드는 `windows-latest` 및 `rust-toolchain.toml`, 초안 생성은 `ubuntu-latest` |
+| 권한 | 검사와 빌드는 읽기 전용, 초안 생성 작업만 `contents: write` |
 
 ## 단계
 
-| # | 단계 | 실패 시 |
-| --- | --- | --- |
-| 1 | checkout | 중단 |
-| 2 | 툴체인 설치 | 중단 |
-| 3 | `tools/check.ps1` (fmt · clippy · 시험 · 소스 검사, CI 와 같음) | 중단, Release 안 만듦 |
-| 4 | `cargo build --workspace --release --locked` | 중단 |
-| 5 | 패키징: `dist/winder-<tag>-x64.exe` + SHA-256 파일 | 중단 |
-| 6 | `gh release create <tag> --draft` (exe · sha256 첨부) | 중단 (태그는 남음, 롤백 runbook 1절) |
+버전 태그는 Release에서 CI 워크플로를 한 번 호출한다. 브랜치 push와 PR에서는 CI가 직접 실행된다.
+
+1. Windows 러너 두 대에서 다음 작업을 동시에 진행한다.
+   - 검사 작업은 main이 저장한 Rust 의존성 캐시를 복원하고 `tools/check.ps1`의 fmt, clippy, 시험, 소스 검사를 모두 실행한다. 캐시가 없어도 검사는 동일하다.
+   - 빌드 작업은 `cargo build --workspace --release --locked`로 빌드한다. 설치 파일, 휴대용 실행 파일, 두 SHA-256 파일과 업데이트 목록을 `winder-dist`로 7일간 보관한다.
+2. 두 작업이 모두 성공해야 초안 생성 작업이 실행된다. 내려받은 두 실행 파일의 SHA-256을 확인하고 태그가 존재하는지 검증해 다섯 파일을 초안에 첨부한다. 실패 시 태그는 남는다.
 
 ## 실행 방법 (사람이 실행)
 

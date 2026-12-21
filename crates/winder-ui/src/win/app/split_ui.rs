@@ -179,7 +179,7 @@ fn ensure_frame(inner: &Inner, pane: PaneId) -> winder_core::error::AppResult<()
     }
     super::add_input_widgets(inner, hwnd, pane)?;
     super::shell_ui::pane_added(inner);
-    layout(inner);
+    // ShowPane 묶음 뒤의 Relayout에서 모든 머리 줄을 한 번에 배치한다.
     Ok(())
 }
 
@@ -233,7 +233,7 @@ fn create(inner: &Inner, pane: PaneId) {
         if column {
             show_default_view(inner, pane, false);
         }
-        layout(inner);
+        // create_blank가 현재 내용 영역으로 초기화한다. 칼럼뷰는 show_default_view가 배치한다.
         // 첫 이동은 다음 메시지 (대기열 맨 앞, 다른 pane 생성보다 먼저).
         inner
             .split_ui
@@ -242,7 +242,6 @@ fn create(inner: &Inner, pane: PaneId) {
             .push_front(Job::Navigate(pane));
         return;
     }
-    layout(inner);
     super::split_measure_shown(inner, pane);
 }
 
@@ -295,7 +294,6 @@ fn release(inner: &Inner, pane: PaneId) {
         browser.destroy();
     }
     column_ui::release_view(inner, pane);
-    layout(inner);
     if had_focus {
         let active = inner.active();
         focus_content(inner, active);
@@ -310,13 +308,16 @@ pub(crate) fn focus_pane(inner: &Inner, pane: PaneId) {
 /// `Effect::Relayout`: 다시 배치 + 활성 테두리 다시 그림.
 pub(crate) fn relayout(inner: &Inner) {
     layout(inner);
-    invalidate(inner);
-}
-
-fn invalidate(inner: &Inner) {
-    // SAFETY: 우리 주 창 클라이언트 전체 다시 그림 (자식 창 제외).
-    unsafe {
-        let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(inner.hwnd.get()), None, true);
+    // 새 셸 뷰 초기화 전에 이미 배치된 영역을 보여 준다. 비율 변경은 통상 페인트 큐에 맡긴다.
+    let creating = inner
+        .split_ui
+        .borrow()
+        .jobs
+        .iter()
+        .any(|job| matches!(job, Job::Create(_)));
+    if creating && !inner.destroyed.get() {
+        // SAFETY: 주 창의 무효 영역만 갱신하며 RefCell 빌림을 유지하지 않는다.
+        let _ = unsafe { windows::Win32::Graphics::Gdi::UpdateWindow(inner.hwnd.get()) };
     }
 }
 

@@ -210,3 +210,82 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn mixed_initials_match_pinned_known_folders_and_paths() {
+    let path = r"C:\Users\me\Downloads".to_owned();
+    let list = candidates(
+        &JumpIndex::default(),
+        std::slice::from_ref(&path),
+        &[(path.clone(), "다운로드".into())],
+        &[],
+        NOW,
+    );
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].kind, CandidateKind::Pinned);
+    for q in ["ㄷㅇㄹㄷ", "다ㅇ 로ㄷ", "ᄃᄋ", "dwn"] {
+        assert_eq!(rank(q, &list, 10), [0], "{q}");
+    }
+    assert!(rank("ㄸㅇ", &list, 10).is_empty());
+    assert_eq!(
+        match_tier("ㄲㅊ", &recent(r"D:\꽃차", 0.0)),
+        Some(MatchTier::InitialPrefix)
+    );
+    assert_eq!(
+        match_tier("ㅈㄹ", &recent(r"D:\자료\test", 0.0)),
+        Some(MatchTier::PathFuzzy)
+    );
+    assert_eq!(
+        match_tier("wspwin", &recent(r"D:\workspace_window", 0.0)),
+        Some(MatchTier::NameFuzzy)
+    );
+}
+
+#[test]
+fn tab_and_command_modes_keep_selectable_targets_separate() {
+    use winder_core::keymap::KeyAction;
+    let mut tab = recent(r"C:\문서", 0.0);
+    tab.kind = CandidateKind::Tab(3);
+    let cmd = Candidate {
+        kind: CandidateKind::Command(KeyAction::Refresh),
+        name: "새로 고침".into(),
+        path: "F5".into(),
+        frecency: 0.0,
+    };
+    let list = [
+        recent(r"D:\문서함", 99.0),
+        recent(r"D:\문서", 1.0),
+        tab,
+        cmd,
+    ];
+    assert_eq!(rank("", &list, 10), [0, 1]);
+    assert_eq!(rank("문서", &list, 10), [2, 1, 0]);
+    assert_eq!(rank(" @ ㅁㅅ", &list, 10), [2]);
+    assert_eq!(rank(">", &list, 10), [3]);
+    assert_eq!(rank(">ㅅㄹㄱㅊ", &list, 10), [3]);
+    assert!(rank("새로", &list, 10).is_empty());
+    assert!(rank("@문서", &list, 0).is_empty());
+}
+
+#[test]
+fn command_catalog_uses_live_shortcuts_and_excludes_file_operations() {
+    use winder_core::{
+        jump::commands,
+        keymap::{KeyAction, KeyBinding, KeyChord, KeyCode, KeyContext, Keymap},
+    };
+    let map = Keymap::new(vec![KeyBinding {
+        chord: KeyChord::ctrl(KeyCode::Letter('G')),
+        contexts: vec![KeyContext::View],
+        action: KeyAction::Refresh,
+    }]);
+    let list = commands(&map);
+    let hits = rank(">새로고침", &list, 10);
+    assert_eq!(list[hits[0]].path, "Ctrl+G");
+    assert!(list.len() > 10);
+    assert!(!list.iter().any(|c| matches!(
+        c.kind,
+        CandidateKind::Command(
+            KeyAction::FileKey(_) | KeyAction::MovePane | KeyAction::CloseWindow
+        )
+    )));
+}

@@ -804,6 +804,18 @@ impl AddressBar {
                     .collect::<Vec<_>>(),
             )
         };
+        if editing || focused {
+            fill(
+                hdc,
+                Rect::new(
+                    client.left,
+                    client.bottom - scale(2, dpi),
+                    client.right,
+                    client.bottom,
+                ),
+                palette.accent,
+            );
+        }
         if editing {
             return;
         }

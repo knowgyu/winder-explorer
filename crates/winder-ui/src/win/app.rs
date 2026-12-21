@@ -1194,6 +1194,15 @@ fn key_down(key: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> bo
 fn pre_translate(inner: &Inner, msg: &MSG) -> bool {
     // U5 (S9): 마우스 누름 · 키 입력 = 그 pane 활성화 (메시지는 그대로 계속 처리).
     split_ui::pre_translate(inner, msg);
+    if msg.message == u::WM_LBUTTONDBLCLK
+        && inner
+            .browser(inner.active())
+            .is_some_and(|b| b.contains(msg.hwnd))
+        && list_background(msg)
+    {
+        dispatch(inner, Command::GoUp(inner.active()));
+        return true;
+    }
     // 0. 마우스 X1 · X2 = 뒤로 · 앞으로 (창 안 어디서든, BR-N-53, U2 입력 N20).
     if is_x_button(msg.message) {
         return on_x_button(inner, msg);
@@ -3600,6 +3609,7 @@ fn run_key_action(inner: &Inner, action: winder_core::keymap::KeyAction, focus: 
         keys::action_command(action, p)
     };
     match command {
+        KeyCommand::Transfer(moving) => ops::transfer(inner, moving),
         KeyCommand::Send(command) => dispatch(inner, command),
         KeyCommand::FocusAddress => {
             if let Some(header) = input_header(inner, pane) {
@@ -3698,7 +3708,14 @@ fn menu_item(id: u16, label: impl Into<String>, checked: bool) -> MenuEntry {
 
 /// 단추 아래 팝업 메뉴 → 고른 명령 ID.
 fn popup_menu(inner: &Inner, button: HWND, entries: &[MenuEntry]) -> Option<u16> {
-    // SAFETY: 팝업 메뉴를 만들어 항목을 붙이고, 단추 아래에 띄운 뒤 없앤다 (문자열은 호출 동안 유효).
+    let mut rect = RECT::default();
+    // SAFETY: 지역 사각형에 단추 위치 조회.
+    let _ = unsafe { GetWindowRect(button, &mut rect) };
+    popup_at(inner, rect.left, rect.bottom, entries)
+}
+
+fn popup_at(inner: &Inner, x: i32, y: i32, entries: &[MenuEntry]) -> Option<u16> {
+    // SAFETY: 메뉴와 문자열은 호출 동안 유효하며 메뉴를 사용 후 해제한다.
     let picked = unsafe {
         let menu = CreatePopupMenu().ok()?;
         for entry in entries {
@@ -3724,13 +3741,11 @@ fn popup_menu(inner: &Inner, button: HWND, entries: &[MenuEntry]) -> Option<u16>
                 }
             }
         }
-        let mut rect = RECT::default();
-        let _ = GetWindowRect(button, &mut rect);
         let picked = TrackPopupMenuEx(
             menu,
             (TPM_RETURNCMD | TPM_TOPALIGN).0,
-            rect.left,
-            rect.bottom,
+            x,
+            y,
             inner.hwnd.get(),
             None,
         );
@@ -4569,4 +4584,23 @@ fn u4_teardown(inner: &Inner) {
     preview_ui::teardown(inner);
     preview_host::teardown(inner);
     column_measure::teardown(inner);
+}
+
+/// 기본 보기의 목록 자체만 허용한다. 행 · 머리글 · 접근성 조회 실패는 셸로 보낸다.
+fn list_background(msg: &MSG) -> bool {
+    use windows::Win32::{
+        System::Variant::{VARIANT, VariantToInt32},
+        UI::Accessibility::{AccessibleObjectFromPoint, ROLE_SYSTEM_LIST},
+    };
+    let mut obj = None;
+    let mut child = VARIANT::default();
+    // SAFETY: 메시지의 화면 좌표와 초기화된 지역 출력 인자. COM 객체와 VARIANT는 이 블록 뒤 해제.
+    unsafe {
+        if AccessibleObjectFromPoint(msg.pt, &mut obj, &mut child).is_err() {
+            return false;
+        }
+        obj.and_then(|a| a.get_accRole(&child).ok())
+            .and_then(|role| VariantToInt32(&role).ok())
+            == Some(ROLE_SYSTEM_LIST as i32)
+    }
 }

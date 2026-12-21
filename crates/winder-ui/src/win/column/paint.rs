@@ -168,7 +168,7 @@ pub(super) fn paint(view: &ColumnView, inner: &Inner) {
                         render.fill(row_rect, palette.selection);
                         (palette.selection_text, palette.selection_text)
                     } else {
-                        render.fill(row_rect, palette.separator);
+                        render.fill(row_rect, palette.active_row());
                         (palette.text, palette.secondary_text)
                     }
                 } else {
@@ -279,6 +279,12 @@ pub(super) fn paint(view: &ColumnView, inner: &Inner) {
                 Rect::new(plan.right - 1, 0, plan.right, metrics.height),
                 palette.separator,
             );
+            if active {
+                render.fill(
+                    Rect::new(plan.left, 0, plan.right - 1, scale(2, metrics.dpi)),
+                    palette.accent,
+                );
+            }
             // 포커스 행 (BR-C-32), 놓기 강조 (BR-C-47).
             if focused && active && rename.is_none() {
                 let row = column

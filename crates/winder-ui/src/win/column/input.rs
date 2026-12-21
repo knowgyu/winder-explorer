@@ -346,9 +346,14 @@ fn double_click(view: &ColumnView, inner: &Inner, x: i32, y: i32) {
         StripHit::Divider(ColumnRef::Index(column)) => fit_column(view, inner, column),
         StripHit::Divider(ColumnRef::Preview) => {}
         StripHit::Column(_) => {
+            let hit = hit_row(view, inner, x, y);
+            if matches!(hit, RowHit::Blank { .. }) {
+                app::dispatch(inner, Command::GoUp(view.pane));
+                return;
+            }
             let RowHit::Row {
                 column, item, kind, ..
-            } = hit_row(view, inner, x, y)
+            } = hit
             else {
                 return;
             };

@@ -193,6 +193,25 @@ const WHITE: Rgb = Rgb::new(0xFF, 0xFF, 0xFF);
 const NEAR_BLACK: Rgb = Rgb::new(0x1A, 0x1A, 0x1A);
 
 impl Palette {
+    /// 활성 행의 바탕. 고대비에서는 시스템 단추 색을 유지한다.
+    pub fn active_row(&self) -> Rgb {
+        if self.surface == self.background {
+            return self.hover;
+        }
+        let weight: u32 = if self.background.luminance() > 0.5 {
+            12
+        } else {
+            25
+        };
+        let mix =
+            |b: u8, a: u8| ((u32::from(b) * (100 - weight) + u32::from(a) * weight) / 100) as u8;
+        Rgb::new(
+            mix(self.background.r, self.accent.r),
+            mix(self.background.g, self.accent.g),
+            mix(self.background.b, self.accent.b),
+        )
+    }
+
     /// 1차 라이트 팔레트 (BR-F-60). 선택 = 강조색, 선택 글자 = 강조색 밝기에 맞춘 흰색 · 검정.
     pub fn light(accent: Rgb) -> Self {
         Self {

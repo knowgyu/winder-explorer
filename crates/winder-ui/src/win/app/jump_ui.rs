@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use winder_core::jump::{JumpIndex, candidates, is_jump_path};
+use winder_core::jump::{Candidate, CandidateKind, JumpIndex, candidates, commands, is_jump_path};
 use winder_core::state::Command;
 use winder_core::strings::{StrKey, text_with};
 use winder_core::task::PaneId;
@@ -286,7 +286,7 @@ fn save(wait: bool) {
 /// Ctrl+P: 후보를 모아 창을 연다.
 pub(crate) fn open(inner: &Inner) {
     let mut pins = inner.state.borrow().settings.sidebar.pins.clone();
-    let list = JUMP.with(|j| {
+    let mut list = JUMP.with(|j| {
         let j = j.borrow();
         // 빠른 액세스 고정 폴더도 고정 후보 (FR-59).
         for (path, _) in j.pinned.iter().flatten() {
@@ -296,11 +296,63 @@ pub(crate) fn open(inner: &Inner) {
         }
         candidates(&j.index, &pins, &j.known, &j.drives, now())
     });
+    {
+        let state = inner.state.borrow();
+        for (index, name) in state.tab_titles().into_iter().enumerate() {
+            let pane = match state.tabs.slots.get(index).and_then(Option::as_ref) {
+                Some(tab) => tab.panes.iter().find(|p| p.id == tab.active),
+                None => state.active_pane(),
+            };
+            let path = pane
+                .and_then(|p| p.address.description_for(&p.location))
+                .map_or_else(|| name.clone(), |d| d.edit_text.clone());
+            list.push(Candidate {
+                kind: CandidateKind::Tab(index),
+                name,
+                path,
+                frecency: 0.0,
+            });
+        }
+    }
+    list.extend(commands(&inner.input.borrow().keymap));
     quick_jump::open(inner.hwnd.get(), inner.dpi(), inner.palette(), list);
 }
 
 /// 고른 경로: 보조 스레드에서 폴더가 있는지 확인한 뒤 [`chosen`].
-pub(crate) fn choose(inner: &Inner, path: String, new_tab: bool) {
+pub(crate) fn choose(inner: &Inner, candidate: Candidate, new_tab: bool) {
+    use winder_core::keymap::KeyAction;
+    let needs_tab = match candidate.kind {
+        CandidateKind::Command(action) => {
+            matches!(action, KeyAction::NewTab | KeyAction::ReopenTab)
+        }
+        _ => new_tab,
+    };
+    if needs_tab && inner.state.borrow().tabs.len() >= winder_core::state::TAB_LIMIT {
+        dispatch(
+            inner,
+            Command::Notify(winder_core::strings::text(StrKey::JumpFull).to_owned()),
+        );
+        return;
+    }
+    match candidate.kind {
+        CandidateKind::Tab(index) => {
+            dispatch(
+                inner,
+                if new_tab {
+                    Command::DuplicateTab(index)
+                } else {
+                    Command::SelectTab(index)
+                },
+            );
+            return;
+        }
+        CandidateKind::Command(action) => {
+            super::run_key_action(inner, action, super::focus_area(inner));
+            return;
+        }
+        _ => {}
+    }
+    let path = candidate.path;
     let sender = inner.sender.clone();
     spawn_helper("winder-jump-check", move || {
         let exists = std::path::Path::new(&path).is_dir();
@@ -327,6 +379,13 @@ pub(crate) fn chosen(inner: &Inner, path: String, exists: bool, new_tab: bool) {
         return;
     }
     if new_tab {
+        if inner.state.borrow().tabs.len() >= winder_core::state::TAB_LIMIT {
+            dispatch(
+                inner,
+                Command::Notify(winder_core::strings::text(StrKey::JumpFull).to_owned()),
+            );
+            return;
+        }
         log_debug!("빠른 이동: 새 탭으로 {path}");
         super::tabs_ui::open_path_in_new_tab(inner, path);
         return;

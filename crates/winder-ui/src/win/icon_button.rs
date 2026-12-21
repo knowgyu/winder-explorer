@@ -170,7 +170,7 @@ fn text_width(hdc: HDC, value: &str, font: Option<&GdiFont>) -> i32 {
 }
 
 /// 둥근 사각형 채우기 (`stroke` = 테두리만, 두께 px).
-fn round_rect(hdc: HDC, rect: Rect, radius: i32, color: Rgb, stroke: Option<i32>) {
+pub(crate) fn round_rect(hdc: HDC, rect: Rect, radius: i32, color: Rgb, stroke: Option<i32>) {
     // SAFETY: 만든 GDI 개체를 골라 그리고, 이전 개체로 돌린 뒤 지운다.
     unsafe {
         let (pen, brush) = match stroke {

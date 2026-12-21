@@ -172,3 +172,73 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn pin_reorder_duplicate_and_restore_preserve_active_pane() {
+    let mut s = new_state();
+    arrive(&mut s, &folder(1));
+    reduce(&mut s, Command::SetLayout(LayoutKind::TwoColumns));
+    reduce(&mut s, Command::DuplicateTab(0));
+    assert_eq!(s.layout.kind, LayoutKind::TwoColumns);
+    arrive(&mut s, &folder(2));
+    reduce(&mut s, Command::TogglePin(1));
+    assert_eq!(s.tab_index(), 0);
+    reduce(&mut s, Command::CloseTab(None));
+    reduce(&mut s, Command::MoveTab(0, 1));
+    assert_eq!(s.tab_titles(), ["폴더 2", "폴더 1"]);
+    reduce(&mut s, Command::TogglePin(0));
+    reduce(&mut s, Command::MoveTab(0, 1));
+    assert_eq!(s.tab_index(), 1);
+    reduce(&mut s, Command::CloseTab(Some(0)));
+    reduce(&mut s, Command::ReopenTab);
+    assert_eq!(s.tab_titles(), ["폴더 1", "폴더 2"]);
+    assert_eq!(s.tab_index(), 0);
+    assert_eq!(s.layout.kind, LayoutKind::TwoColumns);
+}
+
+#[test]
+fn transfers_skip_hidden_read_only_same_folder_and_selected_destinations() {
+    use winder_core::fileop::{FolderCaps, SelectionSnapshot, Surface};
+    let mut s = new_state();
+    arrive(&mut s, &folder(1));
+    reduce(&mut s, Command::SetLayout(LayoutKind::TwoColumns));
+    let src = SelectionSnapshot {
+        pane: P0,
+        folder: folder(1),
+        surface: Surface::DefaultView,
+        items: vec![ItemId::new(vec![3])],
+    };
+    for (n, allowed, expected) in [(1, true, 0), (2, false, 0), (3, true, 0), (2, true, 1)] {
+        s.panes[1].location = folder(n);
+        s.panes[1].caps = Some((
+            folder(n),
+            FolderCaps {
+                file_system: true,
+                accepts_paste: allowed,
+            },
+        ));
+        assert_eq!(s.transfer_targets(&src).len(), expected);
+    }
+    reduce(&mut s, Command::SetLayout(LayoutKind::One));
+    assert!(s.transfer_targets(&src).is_empty());
+}
+
+#[test]
+fn reopen_is_lifo_and_respects_tab_limit() {
+    let mut s = new_state();
+    for n in 1..=12 {
+        reduce(&mut s, Command::NewTab);
+        arrive(&mut s, &folder(n));
+        reduce(&mut s, Command::CloseTab(None));
+    }
+    for n in (3..=12).rev() {
+        reduce(&mut s, Command::ReopenTab);
+        assert_eq!(s.active_pane().unwrap().location, folder(n));
+    }
+    assert!(reduce(&mut s, Command::ReopenTab).is_empty());
+    while s.tabs.len() < TAB_LIMIT {
+        reduce(&mut s, Command::NewTab);
+    }
+    assert!(reduce(&mut s, Command::DuplicateTab(0)).is_empty());
+    assert_eq!(s.tabs.len(), TAB_LIMIT);
+}

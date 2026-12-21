@@ -571,6 +571,9 @@ SettingsSaveFailed = 1,
 ActionQuickJump = 0,
 /// 빠른 이동 입력 안내.
 QuickJumpHint = 0,
+JumpTab = 2,
+JumpCommand = 1,
+JumpFull = 0,
 /// 빠른 이동 결과 없음.
 QuickJumpEmpty = 0,
 /// 빠른 이동: 없어진 폴더 (경로).
@@ -578,6 +581,14 @@ QuickJumpMissing = 1,
 /// 동작 이름: 새 탭 (U15 FR-51).
 ActionNewTab = 0,
 /// 동작 이름: 탭 닫기.
+ActionReopenTab = 0,
+        ActionCopyPane = 0,
+        ActionMovePane = 0,
+        UnpinTab = 0,
+PinTab = 0,
+DuplicateTab = 0,
+CopyToPane = 2,
+MoveToPane = 2,
 ActionCloseTab = 0,
 /// 동작 이름: 다음 탭.
 ActionNextTab = 0,

@@ -267,6 +267,20 @@ extern "system" fn search_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 ] {
                     fill(painter.hdc(), edge, palette.separator);
                 }
+                // SAFETY: 이 UI 스레드의 현재 포커스 창만 조회.
+                if unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() } == search.edit
+                {
+                    fill(
+                        painter.hdc(),
+                        Rect::new(
+                            client.left,
+                            client.bottom - scale(2, inner.dpi()),
+                            client.right,
+                            client.bottom,
+                        ),
+                        palette.accent,
+                    );
+                }
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == TIMER_FILTER => {
@@ -276,6 +290,13 @@ extern "system" fn search_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             WM_CTLCOLOREDIT => edit_colors(&inner, wparam),
             WM_COMMAND => {
                 let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
+                use windows::Win32::UI::WindowsAndMessaging::{EN_KILLFOCUS, EN_SETFOCUS};
+                if matches!(code, EN_SETFOCUS | EN_KILLFOCUS) {
+                    // SAFETY: 검색창 자체의 포커스 표시를 갱신한다.
+                    let _ = unsafe {
+                        windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, false)
+                    };
+                }
                 if code == EN_CHANGE && HWND(lparam.0 as *mut _) == search.edit {
                     search.on_change();
                 }

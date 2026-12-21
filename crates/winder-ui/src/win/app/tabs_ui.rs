@@ -9,13 +9,15 @@
 
 use std::cell::RefCell;
 
-use winder_core::state::Command;
+use std::time::{Duration, Instant};
 use winder_core::theme::{Palette, Rgb};
-use windows::Win32::Foundation::SIZE;
+use winder_core::{
+    state::Command,
+    strings::{StrKey, text},
+};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateRoundRectRgn, DeleteObject, FillRgn, GetTextExtentPoint32W, HDC, HGDIOBJ, InvalidateRect,
-    SelectObject,
+    CreateRoundRectRgn, DeleteObject, FillRgn, HDC, HGDIOBJ, InvalidateRect,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -40,8 +42,8 @@ const GLYPH_MINIMIZE: char = '\u{E921}';
 const GLYPH_MAXIMIZE: char = '\u{E922}';
 const GLYPH_RESTORE: char = '\u{E923}';
 const GLYPH_EXIT: char = '\u{E8BB}';
-const TAB_MAX_DIP: i32 = 220;
-const TAB_MIN_DIP: i32 = 48;
+const TAB_MAX_DIP: i32 = 184;
+const TAB_MIN_DIP: i32 = 104;
 const PLUS_DIP: i32 = 36;
 const CLOSE_DIP: i32 = 24;
 /// `WM_MOUSELEAVE`.
@@ -54,6 +56,7 @@ enum Hit {
     Tab(usize),
     Close(usize),
     Plus,
+    More,
     /// 캡션 단추.
     Minimize,
     Maximize,
@@ -64,6 +67,10 @@ enum Hit {
 struct Strip {
     hwnd: Option<HWND>,
     titles: Vec<String>,
+    pinned: usize,
+    drag: Option<usize>,
+    pulse: Option<Instant>,
+    placement: Option<(Rect, bool)>,
     current: usize,
     hover: Option<Hit>,
     tracking: bool,
@@ -115,7 +122,15 @@ pub(crate) fn height(dpi: u32) -> i32 {
 
 /// 배치.
 pub(crate) fn place(rect: Rect) {
-    if let Some(hwnd) = STRIP.with(|s| s.borrow().hwnd) {
+    let zoomed = super::current().is_some_and(|i| super::caption::is_zoomed(i.hwnd.get()));
+    let hwnd = STRIP.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.placement.replace((rect, zoomed)) == Some((rect, zoomed)) {
+            return None;
+        }
+        s.hwnd
+    });
+    if let Some(hwnd) = hwnd {
         crate::win::place(hwnd, rect);
         // 최대화 · 복원 단추 모양이 바뀔 수 있음.
         // SAFETY: 우리 띠 다시 그림.
@@ -125,15 +140,16 @@ pub(crate) fn place(rect: Rect) {
 
 /// 명령 처리 뒤: 제목 · 활성 탭 · 색이 바뀌었으면 다시 그림.
 pub(crate) fn sync(inner: &Inner) {
-    let (titles, current) = {
+    let (titles, current, pinned) = {
         let state = inner.state.borrow();
-        (state.tab_titles(), state.tab_index())
+        (state.tab_titles(), state.tab_index(), state.tabs.pinned)
     };
     let palette = inner.palette();
     let dpi = inner.dpi();
     let redraw = STRIP.with(|s| {
         let mut s = s.borrow_mut();
-        let changed = s.titles != titles
+        let changed = s.pinned != pinned
+            || s.titles != titles
             || s.current != current
             || s.palette != Some(palette)
             || s.dpi != dpi;
@@ -141,13 +157,21 @@ pub(crate) fn sync(inner: &Inner) {
             s.font = GdiFont::message(dpi);
             s.icons = crate::win::icon_button::icon_font(dpi, 10);
         }
+        s.pinned = pinned;
         s.titles = titles;
+        let animate = s.current != current && s.palette == Some(palette);
         s.current = current;
         s.palette = Some(palette);
         s.dpi = dpi;
-        changed.then_some(s.hwnd).flatten()
+        changed.then_some(s.hwnd).flatten().map(|h| (h, animate))
     });
-    if let Some(hwnd) = redraw {
+    if let Some((hwnd, animate)) = redraw {
+        if animate && animations_enabled() {
+            // SAFETY: 탭 창이 소유하는 짧은 전환 타이머.
+            if unsafe { u::SetTimer(Some(hwnd), 1, 16, None) } != 0 {
+                STRIP.with(|s| s.borrow_mut().pulse = Some(Instant::now()));
+            }
+        }
         // SAFETY: 우리 띠 다시 그림.
         let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
     }
@@ -160,48 +184,71 @@ pub(crate) fn open_path_in_new_tab(inner: &Inner, path: String) {
     dispatch(inner, Command::AddressSubmitted(pane, path));
 }
 
-/// 탭마다 사각형 (탭 너비 = 제목 너비에 맞추되 상한 · 하한, 넘치면 고르게 줄임) + [+] 사각형.
-fn tab_rects(s: &Strip, hdc: Option<HDC>, client: Rect) -> (Vec<Rect>, Rect) {
-    let dpi = s.dpi;
-    let pad = scale(8, dpi);
-    let plus_w = scale(PLUS_DIP, dpi);
-    let max_w = scale(TAB_MAX_DIP, dpi);
-    let min_w = scale(TAB_MIN_DIP, dpi);
-    let extra = scale(16 + CLOSE_DIP + 8, dpi);
-    let wanted: Vec<i32> = s
-        .titles
-        .iter()
-        .map(|t| {
-            let w = hdc.map_or(scale(120, dpi), |hdc| text_width(hdc, t, s.font.as_ref()));
-            (w + extra).clamp(min_w, max_w)
+const MOTION: Duration = Duration::from_millis(140);
+fn animations_enabled() -> bool {
+    let mut enabled = windows::core::BOOL(0);
+    // SAFETY: Windows가 지정한 BOOL 크기의 출력 버퍼.
+    unsafe {
+        u::SystemParametersInfoW(
+            u::SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(std::ptr::from_mut(&mut enabled).cast()),
+            u::SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok()
+            && enabled.as_bool()
+    }
+}
+
+/// 보이는 탭만 배치한다. 폭은 제목 변경과 무관하며 그리기와 입력 판정이 같은 좌표를 사용한다.
+struct TabLayout {
+    first: usize,
+    count: usize,
+    left: i32,
+    width: i32,
+    top: i32,
+    bottom: i32,
+    plus: Rect,
+    more: Option<Rect>,
+}
+impl TabLayout {
+    fn new(client: Rect, dpi: u32, len: usize, current: usize) -> Self {
+        let left = client.left + scale(8, dpi);
+        let top = client.top + scale(6, dpi);
+        let bottom = client.bottom;
+        let button = scale(PLUS_DIP, dpi);
+        let room =
+            (client.right - left - 3 * scale(CAPTION_DIP, dpi) - scale(DRAG_DIP + 8, dpi) - button)
+                .max(0);
+        let min = scale(TAB_MIN_DIP, dpi).max(1);
+        let overflow = room < min * len as i32;
+        let available = (room - if overflow { button } else { 0 }).max(0);
+        let count = len.min((available / min).max(1) as usize);
+        let width = (available / count.max(1) as i32).min(scale(TAB_MAX_DIP, dpi));
+        let first = current.saturating_sub(count / 2).min(len - count);
+        let x = left + count as i32 * width + scale(4, dpi);
+        let plus = Rect::new(x, top, x + button, bottom - scale(2, dpi));
+        let more = overflow.then(|| Rect::new(plus.right, top, plus.right + button, plus.bottom));
+        Self {
+            first,
+            count,
+            left,
+            width,
+            top,
+            bottom,
+            plus,
+            more,
+        }
+    }
+    fn tabs(&self) -> impl Iterator<Item = (usize, Rect)> + '_ {
+        (0..self.count).map(|n| {
+            let x = self.left + n as i32 * self.width;
+            (
+                self.first + n,
+                Rect::new(x, self.top, x + self.width, self.bottom),
+            )
         })
-        .collect();
-    let reserved = 3 * scale(CAPTION_DIP, dpi) + scale(DRAG_DIP, dpi);
-    let room = (client.right - client.left - pad - plus_w - pad - reserved).max(0);
-    let total: i32 = wanted.iter().sum();
-    let widths: Vec<i32> = if total > room && !wanted.is_empty() {
-        let each = (room / wanted.len() as i32).max(min_w);
-        wanted.iter().map(|w| (*w).min(each)).collect()
-    } else {
-        wanted
-    };
-    let top = client.top + scale(8, dpi);
-    let mut x = client.left + pad;
-    let rects = widths
-        .iter()
-        .map(|w| {
-            let r = Rect::new(x, top, x + w, client.bottom);
-            x += w;
-            r
-        })
-        .collect();
-    let plus = Rect::new(
-        x + scale(4, dpi),
-        top,
-        x + scale(4, dpi) + plus_w,
-        client.bottom - scale(2, dpi),
-    );
-    (rects, plus)
+    }
 }
 
 fn close_rect(tab: Rect, dpi: u32) -> Rect {
@@ -209,20 +256,6 @@ fn close_rect(tab: Rect, dpi: u32) -> Rect {
     let right = tab.right - scale(6, dpi);
     let mid = (tab.top + tab.bottom) / 2;
     Rect::new(right - size, mid - size / 2, right, mid + size / 2)
-}
-
-fn text_width(hdc: HDC, value: &str, font: Option<&GdiFont>) -> i32 {
-    let wide: Vec<u16> = value.encode_utf16().collect();
-    let mut size = SIZE::default();
-    // SAFETY: 그리는 중인 (또는 화면) DC 에 글꼴을 고르고 재고 돌린다.
-    unsafe {
-        let previous = font.map(|f| SelectObject(hdc, HGDIOBJ(f.handle().0)));
-        let _ = GetTextExtentPoint32W(hdc, &wide, &mut size);
-        if let Some(previous) = previous {
-            SelectObject(hdc, previous);
-        }
-    }
-    size.cx
 }
 
 fn round_top(hdc: HDC, rect: Rect, radius: i32, color: Rgb) {
@@ -246,11 +279,11 @@ fn hit_test(hwnd: HWND, x: i32, y: i32) -> Option<Hit> {
     STRIP.with(|s| {
         let s = s.borrow();
         let client = crate::win::client_rect(hwnd);
-        // SAFETY: 우리 띠의 화면 DC (재기만, 끝나면 돌려줌).
-        let hdc = unsafe { windows::Win32::Graphics::Gdi::GetDC(Some(hwnd)) };
-        let (tabs, plus) = tab_rects(&s, Some(hdc), client);
-        // SAFETY: 위에서 받은 DC 반환.
-        unsafe { windows::Win32::Graphics::Gdi::ReleaseDC(Some(hwnd), hdc) };
+        let layout = TabLayout::new(client, s.dpi, s.titles.len(), s.current);
+        let plus = layout.plus;
+        if layout.more.is_some_and(|r| r.contains(x, y)) {
+            return Some(Hit::More);
+        }
         let [min, max, exit] = caption_rects(client, s.dpi);
         for (rect, hit) in [
             (min, Hit::Minimize),
@@ -264,13 +297,16 @@ fn hit_test(hwnd: HWND, x: i32, y: i32) -> Option<Hit> {
         if plus.contains(x, y) {
             return Some(Hit::Plus);
         }
-        tabs.iter().position(|r| r.contains(x, y)).map(|i| {
-            if close_rect(tabs[i], s.dpi).contains(x, y) {
-                Hit::Close(i)
-            } else {
-                Hit::Tab(i)
-            }
-        })
+        layout
+            .tabs()
+            .find(|(_, r)| r.contains(x, y))
+            .map(|(i, rect)| {
+                if i >= s.pinned && close_rect(rect, s.dpi).contains(x, y) {
+                    Hit::Close(i)
+                } else {
+                    Hit::Tab(i)
+                }
+            })
     })
 }
 
@@ -284,16 +320,17 @@ fn paint(hwnd: HWND) {
         };
         let client = crate::win::client_rect(hwnd);
         fill(hdc, client, palette.surface);
-        let (tabs, plus) = tab_rects(&s, Some(hdc), client);
+        let layout = TabLayout::new(client, s.dpi, s.titles.len(), s.current);
+        let plus = layout.plus;
         let radius = scale(8, s.dpi);
-        for (i, rect) in tabs.iter().enumerate() {
+        for (i, rect) in layout.tabs() {
             let active = i == s.current;
             let hovered = matches!(s.hover, Some(Hit::Tab(n) | Hit::Close(n)) if n == i);
             if active {
-                round_top(hdc, *rect, radius, palette.background);
+                round_top(hdc, rect, radius, palette.background);
             } else if hovered {
-                round_top(hdc, *rect, radius, palette.hover);
-            } else if i + 1 != s.current && i + 1 < tabs.len() {
+                round_top(hdc, rect, radius, palette.hover);
+            } else if i + 1 != s.current && i + 1 < layout.first + layout.count {
                 // 탭 사이 구분선 (활성 탭 옆은 생략).
                 let x = rect.right - 1;
                 fill(
@@ -307,7 +344,7 @@ fn paint(hwnd: HWND) {
                     palette.separator,
                 );
             }
-            let close = close_rect(*rect, s.dpi);
+            let close = close_rect(rect, s.dpi);
             let title = s.titles.get(i).map_or("", String::as_str);
             draw_text(
                 hdc,
@@ -325,7 +362,34 @@ fn paint(hwnd: HWND) {
                 },
                 s.font.as_ref(),
             );
-            if active || hovered {
+            if active {
+                let mid = (rect.left + rect.right) / 2;
+                let progress = s.pulse.map_or(1.0, |t| {
+                    (t.elapsed().as_secs_f32() / MOTION.as_secs_f32()).min(1.0)
+                });
+                let half =
+                    (scale(22, s.dpi) as f32 * (1.0 - 0.75 * (1.0 - progress).powi(3))) as i32;
+                fill(
+                    hdc,
+                    Rect::new(
+                        mid - half,
+                        rect.bottom - scale(2, s.dpi),
+                        mid + half,
+                        rect.bottom,
+                    ),
+                    palette.accent,
+                );
+            }
+            if i < s.pinned {
+                crate::win::text_with(
+                    hdc,
+                    "\u{E718}",
+                    close,
+                    palette.accent,
+                    s.icons.as_ref(),
+                    windows::Win32::Graphics::Gdi::DT_CENTER,
+                );
+            } else if active || hovered {
                 if s.hover == Some(Hit::Close(i)) {
                     round_top(
                         hdc,
@@ -343,6 +407,19 @@ fn paint(hwnd: HWND) {
                     windows::Win32::Graphics::Gdi::DT_CENTER,
                 );
             }
+        }
+        if let Some(area) = layout.more {
+            if s.hover == Some(Hit::More) {
+                fill(hdc, area, palette.hover);
+            }
+            crate::win::text_with(
+                hdc,
+                "\u{E70D}",
+                area,
+                palette.text,
+                s.icons.as_ref(),
+                windows::Win32::Graphics::Gdi::DT_CENTER,
+            );
         }
         if s.hover == Some(Hit::Plus) {
             round_top(
@@ -444,7 +521,31 @@ fn act(hit: Hit, middle: bool) {
         (Hit::Plus, false) => Command::NewTab,
         (Hit::Tab(i) | Hit::Close(i), true) | (Hit::Close(i), false) => Command::CloseTab(Some(i)),
         (Hit::Tab(i), false) => Command::SelectTab(i),
-        (Hit::Plus, true) => return,
+        (Hit::More, false) => {
+            let entries: Vec<_> = {
+                let state = inner.state.borrow();
+                state
+                    .tab_titles()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| {
+                        super::menu_item(
+                            i as u16 + 1,
+                            format!("{}   {}", i + 1, name.replace('&', "&&")),
+                            state.tab_index() == i,
+                        )
+                    })
+                    .collect()
+            };
+            let mut point = windows::Win32::Foundation::POINT::default();
+            // SAFETY: 현재 화면 좌표를 지역 변수에 받는다.
+            let _ = unsafe { u::GetCursorPos(&mut point) };
+            let Some(id) = super::popup_at(&inner, point.x, point.y, &entries) else {
+                return;
+            };
+            Command::SelectTab(usize::from(id) - 1)
+        }
+        (Hit::Plus | Hit::More, true) => return,
         (Hit::Minimize | Hit::Maximize | Hit::Exit, _) => return,
     };
     dispatch(&inner, command);
@@ -460,12 +561,77 @@ pub(crate) unsafe extern "system" fn proc(
     let x = (lparam.0 & 0xFFFF) as i16 as i32;
     let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
     match msg {
+        u::WM_TIMER if wparam.0 == 1 => {
+            let done = STRIP.with(|s| {
+                let mut s = s.borrow_mut();
+                if s.pulse.is_some_and(|t| t.elapsed() < MOTION) {
+                    return false;
+                }
+                s.pulse = None;
+                true
+            });
+            // SAFETY: 이 창에서만 설치한 타이머와 다시 그리기.
+            unsafe {
+                if done {
+                    let _ = u::KillTimer(Some(hwnd), 1);
+                }
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            LRESULT(0)
+        }
         WM_PAINT => {
             paint(hwnd);
             LRESULT(0)
         }
         WM_ERASEBKGND => LRESULT(1),
         u::WM_NCHITTEST => nc_hit_test(hwnd, lparam),
+        u::WM_RBUTTONUP => {
+            if let Some(Hit::Tab(i) | Hit::Close(i)) = hit_test(hwnd, x, y)
+                && let Some(inner) = super::current()
+            {
+                let pinned = i < inner.state.borrow().tabs.pinned;
+                let mut entries = vec![
+                    super::menu_item(
+                        1,
+                        if pinned {
+                            text(StrKey::UnpinTab)
+                        } else {
+                            text(StrKey::PinTab)
+                        },
+                        false,
+                    ),
+                    super::menu_item(2, text(StrKey::DuplicateTab), false),
+                    super::menu_item(3, text(StrKey::ActionReopenTab), false),
+                ];
+                if !pinned {
+                    entries.push(super::menu_item(4, text(StrKey::ActionCloseTab), false));
+                }
+                let mut pt = windows::Win32::Foundation::POINT { x, y };
+                // SAFETY: 지역 좌표를 화면 좌표로 변환한다.
+                let _ = unsafe { windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut pt) };
+                let cmd = match super::popup_at(&inner, pt.x, pt.y, &entries) {
+                    Some(1) => Command::TogglePin(i),
+                    Some(2) => Command::DuplicateTab(i),
+                    Some(3) => Command::ReopenTab,
+                    Some(4) => Command::CloseTab(Some(i)),
+                    _ => return LRESULT(0),
+                };
+                dispatch(&inner, cmd);
+            }
+            LRESULT(0)
+        }
+        u::WM_LBUTTONDOWN => {
+            if let Some(Hit::Tab(i)) = hit_test(hwnd, x, y) {
+                STRIP.with(|s| s.borrow_mut().drag = Some(i));
+                // SAFETY: 우리 탭 줄에서 시작한 끌기.
+                unsafe { windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd) };
+            }
+            LRESULT(0)
+        }
+        u::WM_CAPTURECHANGED => {
+            STRIP.with(|s| s.borrow_mut().drag = None);
+            LRESULT(0)
+        }
         WM_MOUSEMOVE => {
             let hit = hit_test(hwnd, x, y);
             let (changed, track) = STRIP.with(|s| {
@@ -503,11 +669,54 @@ pub(crate) unsafe extern "system" fn proc(
             LRESULT(0)
         }
         WM_LBUTTONUP | WM_MBUTTONUP => {
+            if msg == WM_LBUTTONUP
+                && let Some(i) = STRIP.with(|s| s.borrow_mut().drag.take())
+            {
+                // SAFETY: 끌기를 시작한 창의 캡처 해제.
+                let _ = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture() };
+                if let Some(Hit::Tab(j) | Hit::Close(j)) = hit_test(hwnd, x, y)
+                    && let Some(inner) = super::current()
+                {
+                    dispatch(
+                        &inner,
+                        if i == j {
+                            Command::SelectTab(i)
+                        } else {
+                            Command::MoveTab(i, j)
+                        },
+                    );
+                }
+                return LRESULT(0);
+            }
             if let Some(hit) = hit_test(hwnd, x, y) {
                 act(hit, msg == WM_MBUTTONUP);
             }
             LRESULT(0)
         }
         _ => default_proc(hwnd, msg, wparam, lparam),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn tabs_never_cover_caption_and_active_is_visible() {
+        for dpi in [96, 120, 144, 192] {
+            for width in [400, 640, 800, 1024, 1600, 2560] {
+                let client = Rect::new(0, 0, scale(width, dpi), scale(HEIGHT_DIP, dpi));
+                for len in 1..=winder_core::state::TAB_LIMIT {
+                    for current in 0..len {
+                        let l = TabLayout::new(client, dpi, len, current);
+                        assert!(l.tabs().any(|(i, r)| i == current && r.width() > 0));
+                        assert_eq!(l.more.is_some(), l.count < len);
+                        assert!(
+                            l.more.unwrap_or(l.plus).right <= caption_rects(client, dpi)[0].left
+                        );
+                        assert!(l.tabs().all(|(_, r)| r.right <= l.plus.left));
+                    }
+                }
+            }
+        }
     }
 }

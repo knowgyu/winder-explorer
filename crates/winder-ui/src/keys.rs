@@ -225,6 +225,7 @@ pub fn mouse_action(button: MouseButton) -> KeyAction {
 /// 단축키 동작의 실행 방법.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyCommand {
+    Transfer(bool),
     /// `reduce` 에 보낼 명령.
     Send(Command),
     /// 주소창 편집 시작 (전체 선택, BR-N-10).
@@ -288,6 +289,9 @@ pub fn action_command(action: KeyAction, pane: &PaneModel) -> KeyCommand {
         KeyAction::ToggleSidebar => KeyCommand::ToggleSidebar,
         KeyAction::QuickJump => KeyCommand::QuickJump,
         KeyAction::NewTab => send(Command::NewTab),
+        KeyAction::ReopenTab => send(Command::ReopenTab),
+        KeyAction::CopyPane => KeyCommand::Transfer(false),
+        KeyAction::MovePane => KeyCommand::Transfer(true),
         KeyAction::CloseTab => send(Command::CloseTab(None)),
         KeyAction::CycleTab { reverse } => send(Command::CycleTab { reverse }),
         KeyAction::SelectTab(n) => send(Command::SelectTab(usize::from(n))),

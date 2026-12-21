@@ -33,6 +33,8 @@ pub struct Tabs {
     pub slots: Vec<Option<TabSnapshot>>,
     /// 활성 탭 번호.
     pub current: usize,
+    pub pinned: usize,
+    closed: Vec<(usize, TabSnapshot)>,
 }
 
 impl Tabs {
@@ -41,6 +43,7 @@ impl Tabs {
         Self {
             slots: vec![None],
             current: 0,
+            ..Self::default()
         }
     }
 
@@ -156,8 +159,9 @@ pub(super) fn new_tab(state: &mut WindowState, fx: &mut Vec<Effect>) {
     let current = take_current(state, fx);
     let at = state.tabs.current;
     state.tabs.slots[at] = Some(current);
-    state.tabs.slots.insert(at + 1, None);
-    state.tabs.current = at + 1;
+    let next = (at + 1).max(state.tabs.pinned);
+    state.tabs.slots.insert(next, None);
+    state.tabs.current = next;
     state.panes = vec![model];
     state.active = PaneId(0);
     state.layout = LayoutModel::default();
@@ -212,22 +216,29 @@ pub(super) fn cycle(state: &mut WindowState, reverse: bool, fx: &mut Vec<Effect>
 /// 탭 닫기 (FR-51). 반환 = 마지막 탭이라 닫지 않음 (호출 측이 창 닫기로).
 pub(super) fn close(state: &mut WindowState, index: Option<usize>, fx: &mut Vec<Effect>) -> bool {
     ensure_slots(state);
+
+    let index = index.unwrap_or(state.tabs.current);
+    if index < state.tabs.pinned || index >= state.tabs.slots.len() {
+        return false;
+    }
     if state.tabs.is_single() {
         return true;
     }
-    let index = index.unwrap_or(state.tabs.current);
-    if index >= state.tabs.slots.len() {
-        return false;
+    if state.tabs.closed.len() >= 10 {
+        state.tabs.closed.remove(0);
     }
     if index != state.tabs.current {
-        state.tabs.slots.remove(index);
+        if let Some(tab) = state.tabs.slots.remove(index) {
+            state.tabs.closed.push((index, tab));
+        }
         if index < state.tabs.current {
             state.tabs.current -= 1;
         }
         return false;
     }
     // 지금 탭: 숨기고 버린 뒤 오른쪽 (없으면 왼쪽) 탭으로.
-    let _closed = take_current(state, fx);
+    let closed = take_current(state, fx);
+    state.tabs.closed.push((index, closed));
     state.tabs.slots.remove(index);
     let next = index.min(state.tabs.slots.len() - 1);
     state.tabs.current = next;
@@ -235,4 +246,58 @@ pub(super) fn close(state: &mut WindowState, index: Option<usize>, fx: &mut Vec<
         put_current(state, target, fx);
     }
     false
+}
+
+pub(super) fn restore(state: &mut WindowState, source: Option<usize>, fx: &mut Vec<Effect>) {
+    ensure_slots(state);
+    if state.tabs.len() >= TAB_LIMIT
+        || source.is_some_and(|i| i >= state.tabs.len())
+        || (source.is_none() && state.tabs.closed.is_empty())
+    {
+        return;
+    }
+    let current = take_current(state, fx);
+    state.tabs.slots[state.tabs.current] = Some(current);
+    let (at, tab) = match source {
+        Some(i) => (
+            i + 1,
+            state.tabs.slots[i].as_ref().expect("parked tab").clone(),
+        ),
+        None => state.tabs.closed.pop().expect("checked history"),
+    };
+    let at = at.clamp(state.tabs.pinned, state.tabs.len());
+    state.tabs.slots.insert(at, None);
+    state.tabs.current = at;
+    put_current(state, tab, fx);
+}
+
+fn relocate(t: &mut Tabs, i: usize, j: usize) {
+    let tab = t.slots.remove(i);
+    t.slots.insert(j, tab);
+    t.current = t
+        .slots
+        .iter()
+        .position(Option::is_none)
+        .expect("active tab");
+}
+
+pub(super) fn reorder(state: &mut WindowState, i: usize, j: usize) {
+    let t = &mut state.tabs;
+    if i < t.slots.len() && j < t.slots.len() && (i < t.pinned) == (j < t.pinned) {
+        relocate(t, i, j);
+    }
+}
+
+pub(super) fn pin(state: &mut WindowState, i: usize) {
+    let t = &mut state.tabs;
+    if i >= t.slots.len() {
+        return;
+    }
+    if i < t.pinned {
+        t.pinned -= 1;
+        relocate(t, i, t.pinned);
+    } else {
+        relocate(t, i, t.pinned);
+        t.pinned += 1;
+    }
 }
