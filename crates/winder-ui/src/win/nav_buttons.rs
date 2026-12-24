@@ -210,6 +210,7 @@ extern "system" fn nav_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             return default_proc(hwnd, msg, wparam, lparam);
         };
         match msg {
+            WM_ERASEBKGND if super::erase_deferred(hwnd) => LRESULT(1),
             WM_ERASEBKGND => {
                 fill(
                     HDC(wparam.0 as *mut _),

@@ -13,6 +13,12 @@
 //! | `split-idle` | 4분할 (pane 마다 `<경로>`) → 1 s → 끝 → `--measure-idle` 초 유휴 | `idle_pws_mb` |
 //! | `split-fault` | (debug) 4분할 → pane 4 칼럼뷰 → 2 좌우 → pane 4 열거 멈춤 켬 → 4 (pane 4 열 다시 읽기 멈춤) → pane 2 · 3 · 1 활성 → 2 좌우 (숨김 = 작업 취소) → 4 → 멈춤 끔 → 1 | `ui_max_ms` (NFR-06 격리) |
 //!
+//! | `tabs` | 새 탭 → 상위 폴더 → 탭 1 · 2 오가기 10번 (0.5 s 간격) | `layout_painted_max_ms` · `pane_first_item_max_ms` · `ui_max_ms` |
+//! | `tabs-idle` | 새 탭 7번 (탭 8개, 모두 `<경로>`) → 1 s → 끝 → `--measure-idle` 초 유휴 | `idle_pws_mb` |
+//!
+//! 탭 시나리오는 같은 열을 쓴다: `layout_painted` = 탭 명령 → 주 창 첫 그리기, `pane_first_item` = 탭 명령 → 그 탭
+//! 폴더의 항목 수가 보이고 그릴 창이 남지 않은 첫 관찰.
+//!
 //! 시간 기준: `layout_painted` = 레이아웃 명령 → 주 창 첫 그리기 (pane 배치 + 배경 + 활성 테두리, NFR Design 첫 프레임 정의, D-U5-01), `pane_first_item` = 레이아웃 명령 →
 //! 새로 보인 pane 기본 보기 항목 수 > 0 인 첫 관찰. 멈춤을 건 pane 은 첫 항목을 기다리지 않는다.
 
@@ -38,6 +44,11 @@ pub const DRAG_MOVES: usize = 60;
 pub const DRAG_GAP: Duration = Duration::from_millis(16);
 /// `split-fault` 에서 열거를 멈추는 pane (4번 pane).
 pub const FAULT_PANE: PaneId = PaneId(3);
+
+/// `tabs` 에서 탭 1 · 2 를 오가는 횟수.
+pub const TAB_ROUNDS: usize = 5;
+/// `tabs-idle` 의 탭 수.
+pub const IDLE_TABS: usize = 8;
 
 /// 분할 측정 결과 (CSV U5 열).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -115,6 +126,10 @@ pub enum SplitAction {
     Open(String),
     /// 레이아웃 바꾸기.
     Layout(LayoutKind),
+    /// 새 탭.
+    NewTab,
+    /// 탭 고르기.
+    SelectTab(usize),
     /// 경계 끌기 1번.
     Drag(Ratios),
     /// pane 활성화.
@@ -138,6 +153,12 @@ enum Step {
     Drag,
     Fault(bool),
     ColumnView(u8),
+    /// 새 탭 (지금 탭과 같은 폴더).
+    NewTab,
+    /// 새 탭에서 `<경로>` 의 상위 폴더 열기.
+    OpenParent,
+    /// 탭 고르기 (0 = `<경로>`, 1 = 상위 폴더).
+    Tab(usize),
     Linger,
 }
 
@@ -190,6 +211,18 @@ fn plan(scenario: FolderScenario) -> Vec<Step> {
             Layout(One),
             p,
         ],
+        FolderScenario::Tabs => {
+            let mut steps = vec![NewTab, p, OpenParent, p];
+            for _ in 0..TAB_ROUNDS {
+                steps.extend([Tab(0), p, Tab(1), p]);
+            }
+            steps
+        }
+        FolderScenario::TabsIdle => {
+            let mut steps = [NewTab, p].repeat(IDLE_TABS - 1);
+            steps.push(Pause(SETTLE_AFTER_READY));
+            steps
+        }
         _ => Vec::new(),
     };
     head.into_iter().chain(tail).chain([Linger]).collect()
@@ -208,6 +241,12 @@ enum Wait {
         done: usize,
         last: Instant,
     },
+    Tab {
+        at: Instant,
+        painted: bool,
+        /// 기다리는 항목 수 (`None` = 직전 폴더와 다른 수).
+        items: Option<i32>,
+    },
 }
 
 /// 시나리오 1회 진행 (순수 상태 기계).
@@ -220,6 +259,8 @@ pub struct SplitRun {
     started: Option<Instant>,
     ready_at: Option<Instant>,
     fault: Option<PaneId>,
+    /// 탭 시나리오의 폴더별 항목 수 (`<경로>`, 상위 폴더).
+    tab_items: [Option<i32>; 2],
     finished: bool,
     folder: FolderMetrics,
     metrics: SplitMetrics,
@@ -236,6 +277,7 @@ impl SplitRun {
             started: None,
             ready_at: None,
             fault: None,
+            tab_items: [None; 2],
             finished: false,
             folder: FolderMetrics::default(),
             metrics: SplitMetrics::default(),
@@ -320,6 +362,28 @@ impl SplitRun {
                 actions.push(SplitAction::Fault(self.fault));
                 Wait::None
             }
+            Step::NewTab => {
+                self.tab_items[0] = tick.items[usize::from(tick.active.0)];
+                actions.push(SplitAction::NewTab);
+                Wait::Tab {
+                    at: now,
+                    painted: false,
+                    items: self.tab_items[0],
+                }
+            }
+            Step::OpenParent => {
+                let parent = self.path.rfind('\\').map_or("", |at| &self.path[..at]);
+                actions.push(SplitAction::Open(parent.to_owned()));
+                Wait::None
+            }
+            Step::Tab(n) => {
+                actions.push(SplitAction::SelectTab(n));
+                Wait::Tab {
+                    at: now,
+                    painted: false,
+                    items: self.tab_items[n.min(1)],
+                }
+            }
             Step::ColumnView(n) => {
                 actions.push(SplitAction::ColumnView(PaneId(n)));
                 Wait::None
@@ -364,6 +428,27 @@ impl SplitRun {
                     !shown
                 });
                 *painted && waiting.is_empty()
+            }
+            (Step::OpenParent, _) => {
+                let items = tick.items[usize::from(tick.active.0)];
+                let shown = items.is_some_and(|n| n > 0)
+                    && items != self.tab_items[0]
+                    && !tick.paint_pending;
+                if shown {
+                    self.tab_items[1] = items;
+                }
+                shown
+            }
+            (Step::NewTab | Step::Tab(_), Wait::Tab { at, painted, items }) => {
+                if !*painted && let Some(frame) = tick.frame_painted.filter(|t| *t >= *at) {
+                    *painted = true;
+                    self.metrics.layout_painted.push(frame - *at);
+                }
+                let shown = tick.items[usize::from(tick.active.0)] == *items && !tick.paint_pending;
+                if shown && *painted {
+                    self.metrics.pane_first_item.push(now - *at);
+                }
+                shown && *painted
             }
             (Step::Drag, Wait::Drag { done, last }) => {
                 if *done < DRAG_MOVES && now >= *last + DRAG_GAP {
@@ -464,6 +549,8 @@ impl FolderObserver for SplitMeasureObserver {
                 }
                 SplitAction::Open(path) => ui.open(&path),
                 SplitAction::Layout(kind) => driver.set_layout(kind),
+                SplitAction::NewTab => driver.new_tab(),
+                SplitAction::SelectTab(index) => driver.select_tab(index),
                 SplitAction::Drag(ratios) => driver.drag(ratios),
                 SplitAction::Activate(pane) => driver.activate(pane),
                 SplitAction::Fault(pane) => arm_fault(pane),
@@ -608,6 +695,43 @@ mod tests {
         assert!(seen.contains(&SplitAction::Fault(None)));
         assert!(!run.folder_metrics().timed_out);
         assert_eq!(run.split_metrics().fault_pane, Some(4));
+    }
+
+    /// `tabs`: 새 탭 · 상위 폴더 뒤 10번 전환을 모두 기록하고, 다른 폴더의 항목 수로는 끝나지 않는다.
+    #[test]
+    fn tabs_wait_for_the_items_of_the_selected_tab() {
+        let clock = Clock(Instant::now());
+        let mut ms = 0;
+        let mut run = SplitRun::new(FolderScenario::Tabs, r"C:\w\files-10000");
+        let mut items = [Some(10_000); MAX_PANES];
+        let mut selected = 0;
+        loop {
+            let actions = run_until(&mut run, &clock, &mut ms, LayoutKind::One, items);
+            for action in &actions {
+                match action {
+                    SplitAction::Open(path) if path == r"C:\w" => items = [Some(3); MAX_PANES],
+                    SplitAction::SelectTab(n) => {
+                        // 이전 탭 항목이 남아 있는 동안에는 끝나지 않는다.
+                        let before = run.split_metrics().pane_first_item.len();
+                        ms += 5;
+                        run.step(&tick(clock.at(ms), LayoutKind::One, items));
+                        assert_eq!(run.split_metrics().pane_first_item.len(), before);
+                        items = [Some([10_000, 3][*n]); MAX_PANES];
+                        selected += 1;
+                    }
+                    _ => {}
+                }
+            }
+            if actions.contains(&SplitAction::Finish) {
+                break;
+            }
+        }
+        assert_eq!(selected, TAB_ROUNDS * 2);
+        assert_eq!(
+            run.split_metrics().pane_first_item.len(),
+            1 + TAB_ROUNDS * 2
+        );
+        assert!(!run.folder_metrics().timed_out);
     }
 
     /// `split-drag`: 경계 끌기 60번, 비율은 0 ~ 1 안.

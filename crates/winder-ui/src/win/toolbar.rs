@@ -395,7 +395,7 @@ fn handle(inner: &Inner, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
             LRESULT(1)
         }
         WM_PAINT => {
-            let painter = Painter::begin(hwnd);
+            let painter = Painter::direct(hwnd);
             let client = client_rect(hwnd);
             let line = scale(1, inner.dpi()).max(1);
             fill(

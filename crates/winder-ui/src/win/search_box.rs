@@ -244,6 +244,7 @@ extern "system" fn search_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             return default_proc(hwnd, msg, wparam, lparam);
         };
         match msg {
+            WM_ERASEBKGND if super::erase_deferred(hwnd) => LRESULT(1),
             WM_ERASEBKGND => {
                 fill(
                     HDC(wparam.0 as *mut _),

@@ -4,7 +4,10 @@ mod common;
 
 use proptest::prelude::*;
 use winder_core::layout::LayoutKind;
-use winder_core::state::{Command, DEFAULT_DPI, Effect, Residency, TAB_LIMIT, WindowState, reduce};
+use winder_core::state::{
+    Command, DEFAULT_DPI, Effect, NavKind, PendingNav, Residency, TAB_LIMIT, TabKey, WindowState,
+    reduce,
+};
 use winder_core::task::{ItemId, Location, PaneId};
 use winder_core::theme::ThemeInfo;
 
@@ -34,8 +37,14 @@ fn new_tab_copies_location_and_keeps_the_old_tab() {
     assert_eq!(state.tabs.len(), 2);
     assert_eq!(state.tab_index(), 1);
     assert_eq!(state.pane(P0).expect("pane").location, folder(1));
-    assert!(fx.contains(&Effect::ParkPane(P0)));
-    assert!(fx.contains(&Effect::ShowPane(P0)));
+    let at = |e: &Effect| fx.iter().position(|x| x == e).expect("효과");
+    let leave = at(&Effect::LeaveTab {
+        tab: TabKey(0),
+        drop: Vec::new(),
+    });
+    let enter = at(&Effect::EnterTab(TabKey(1)));
+    assert!(leave < enter && enter < at(&Effect::ShowPane(P0)));
+    assert!(!fx.contains(&Effect::ParkPane(P0)));
     assert_eq!(
         state.tab_titles(),
         vec!["폴더 1".to_owned(), "폴더 1".to_owned()]
@@ -241,4 +250,82 @@ fn reopen_is_lifo_and_respects_tab_limit() {
     }
     assert!(reduce(&mut s, Command::DuplicateTab(0)).is_empty());
     assert_eq!(s.tabs.len(), TAB_LIMIT);
+}
+
+/// 이름표는 순서 바꾸기 · 닫기 · 다시 열기에 따라가고, 복제는 새 이름표를 받는다.
+#[test]
+fn tab_keys_follow_the_tab_and_are_never_reused() {
+    let mut s = new_state();
+    reduce(&mut s, Command::NewTab);
+    reduce(&mut s, Command::NewTab);
+    assert_eq!(s.tabs.key, TabKey(2));
+    reduce(&mut s, Command::MoveTab(2, 0));
+    assert_eq!(s.tabs.key, TabKey(2));
+    let fx = reduce(&mut s, Command::CloseTab(None));
+    assert!(fx.contains(&Effect::DropTab(TabKey(2))));
+    assert!(s.tabs.knows(TabKey(2)), "다시 열 수 있는 탭");
+    let fx = reduce(&mut s, Command::ReopenTab);
+    assert!(fx.contains(&Effect::EnterTab(TabKey(2))));
+    reduce(&mut s, Command::DuplicateTab(0));
+    assert_eq!(s.tabs.key, TabKey(3));
+    let other = usize::from(s.tab_index() == 0);
+    let fx = reduce(&mut s, Command::CloseTab(Some(other)));
+    assert!(fx.iter().any(|e| matches!(e, Effect::DropTab(_))));
+}
+
+/// 폴더가 열리는 중에 탭을 떠나도 이동 기록 방식이 남아, 돌아와 도착을 받으면 "뒤로" 가 기록을 옮긴다.
+#[test]
+fn a_navigation_in_flight_survives_leaving_the_tab() {
+    let mut s = new_state();
+    arrive(&mut s, &folder(1));
+    arrive(&mut s, &folder(2));
+    let p = &mut s.panes[0];
+    p.nav.navigating = true;
+    p.nav.pending = Some(PendingNav {
+        target: folder(1),
+        kind: NavKind::History(-1),
+    });
+    let back = p.history.back().len();
+    reduce(&mut s, Command::NewTab);
+    reduce(&mut s, Command::SelectTab(0));
+    assert!(s.panes[0].nav.navigating);
+    arrive(&mut s, &folder(1));
+    let p = &s.panes[0];
+    assert!(!p.nav.navigating);
+    assert_eq!(p.location, folder(1));
+    assert_eq!(p.history.back().len(), back - 1);
+}
+
+/// 여는 도중 떠난 탭은 숨은 채 도착해도 제목이 바뀌고, 위치 · 기록은 돌아와 도착을 받을 때 바뀐다.
+#[test]
+fn a_hidden_tab_shows_the_name_it_arrived_at() {
+    let mut s = new_state();
+    arrive(&mut s, &folder(1));
+    reduce(&mut s, Command::NewTab);
+    let old = s.tab_titles()[0].clone();
+    let name = "새 위치".to_owned();
+    reduce(&mut s, Command::HiddenArrived(TabKey(0), P0, name.clone()));
+    assert_eq!(s.tab_titles(), [name.clone(), old.clone()]);
+    let shown = s.tabs.key;
+    reduce(&mut s, Command::HiddenArrived(shown, P0, name));
+    assert_eq!(s.tab_titles()[1], old, "보이는 탭은 바꾸지 않음");
+    reduce(&mut s, Command::SelectTab(0));
+    assert_eq!(s.panes[0].location, folder(1));
+    arrive(&mut s, &folder(2));
+    reduce(&mut s, Command::SelectTab(1));
+    assert_eq!(s.tab_titles()[0], "폴더 2", "옛 도착 이름은 남지 않음");
+}
+
+/// 필터를 계산하는 중에 떠나면 그 작업을 취소하고, 돌아오면 다시 계산한다.
+#[test]
+fn a_filter_waiting_for_its_result_is_resumed_on_return() {
+    use winder_core::task::{TaskKey, TaskKind};
+    let mut s = new_state();
+    arrive(&mut s, &folder(1));
+    reduce(&mut s, Command::FilterChanged(P0, "05".to_owned()));
+    let fx = reduce(&mut s, Command::NewTab);
+    assert!(fx.contains(&Effect::CancelTask(TaskKey::Filter(P0))));
+    let fx = reduce(&mut s, Command::SelectTab(0));
+    assert!(fx.iter().any(|e| matches!(e, Effect::SubmitTask(t)
+        if matches!(&t.kind, TaskKind::FilterNames { location, text } if *location == folder(1) && text == "05"))));
 }

@@ -131,6 +131,18 @@ impl SplitDriver {
         self.send(Command::SetLayout(kind));
     }
 
+    /// 새 탭 (Ctrl+T 와 같은 명령).
+    pub fn new_tab(&self) {
+        let _ = FRAME.try_with(|frame| frame.set(None));
+        self.send(Command::NewTab);
+    }
+
+    /// 탭 고르기 (Ctrl+숫자와 같은 명령).
+    pub fn select_tab(&self, index: usize) {
+        let _ = FRAME.try_with(|frame| frame.set(None));
+        self.send(Command::SelectTab(index));
+    }
+
     /// 경계 끌기 1번 (마우스 이동 1건과 같은 명령).
     pub fn drag(&self, ratios: Ratios) {
         self.send(Command::DragSplitter(ratios));

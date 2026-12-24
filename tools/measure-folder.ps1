@@ -49,6 +49,9 @@
   - split-fault     <경로> = files-1000, debug exe (-FaultExe). pane 4 열거 멈춤 -> 4분할 -> 다른 pane 활성 ->
                     2 좌우 -> 4 -> 멈춤 끔 -> 1 (NFR-06 격리)
 
+  - tabs            <경로> = files-10000. 새 탭 -> 상위 폴더 -> 두 탭 오가기 10번 (0.5 s 간격)
+  - tabs-idle       <경로> = files-1000, --measure-idle <초>. 탭 8개 -> 유휴 뒤 메모리
+
   CSV 열 (앱이 쓰는 이름, 시간 = ms, 메모리 = MB, 없는 값 = 빈 칸):
   - 공통: utc, profile (release | debug), pid, scenario, folder, ui_max_ms (시나리오 동안 UI 단일 작업 최대값,
     LC-06), pws_mb, private_mb (시나리오 끝)
@@ -97,6 +100,8 @@
   - split (NFR-03, AC-17-1): layout_painted_max_ms 최대 <= 100, pane_first_item_max_ms 최대 <= 300
   - split-drag (NFR-03): ui_max_ms 최대 <= 50
   - split-idle (NFR-04 (3)): idle_pws_mb <= 150
+  - tabs (NFR-03): pane_first_item_ms 중앙값 <= 100, ui_max_ms 최대 <= 50
+  - tabs-idle (NFR-04): idle_pws_mb <= 100
   - split-fault (NFR-06, debug 값): ui_max_ms 최대 <= 50
   - 모든 시나리오 (NFR-03): ui_max_ms 최대값 <= 50, 칼럼뷰 시나리오는 probe_max_ms 최대값 <= 50 도
 
@@ -105,7 +110,7 @@
 
 .PARAMETER Scenario
   실행할 시나리오 (기본 전체: navigate, idle, filter, complete, zip, column, column-large, column-deep,
-  column-preview, column-watch, column-idle, split, split-drag, split-idle, split-fault).
+  column-preview, column-watch, column-idle, split, split-drag, split-idle, split-fault, tabs, tabs-idle).
 
 .PARAMETER FaultExe
   split-fault 에 쓸 debug exe (기본 target\debug\winder.exe, 열거 멈춤 주입은 debug 빌드 전용).
@@ -159,10 +164,10 @@
 param(
     [ValidateSet('navigate', 'idle', 'filter', 'complete', 'zip',
         'column', 'column-large', 'column-deep', 'column-preview', 'column-watch', 'column-idle',
-        'split', 'split-drag', 'split-idle', 'split-fault')]
+        'split', 'split-drag', 'split-idle', 'split-fault', 'tabs', 'tabs-idle')]
     [string[]]$Scenario = @('navigate', 'idle', 'filter', 'complete', 'zip',
         'column', 'column-large', 'column-deep', 'column-preview', 'column-watch', 'column-idle',
-        'split', 'split-drag', 'split-idle', 'split-fault'),
+        'split', 'split-drag', 'split-idle', 'split-fault', 'tabs', 'tabs-idle'),
     [string]$FaultExe = '',
     [ValidateRange(1, 1000)][int]$Runs = 10,
     [ValidateRange(0, 100)][int]$WarmupRuns = 1,
@@ -355,8 +360,8 @@ function Get-RequiredByte {
     param([string[]]$Needed)
     [long]$files = 0
     [long]$bytes = 100MB
-    if ($Needed | Where-Object { $_ -in @('navigate', 'filter', 'zip') }) { $files += $scale.Files10k }
-    if ($Needed | Where-Object { $_ -eq 'idle' -or $_ -like 'split*' }) { $files += $scale.Files1k }
+    if ($Needed | Where-Object { $_ -in @('navigate', 'filter', 'zip', 'tabs') }) { $files += $scale.Files10k }
+    if ($Needed | Where-Object { $_ -in @('idle', 'tabs-idle') -or $_ -like 'split*' }) { $files += $scale.Files1k }
     if ($Needed -contains 'complete') { $files += $scale.Dirs1k }
     if ($Needed -contains 'zip') { $bytes += 2 * $scale.ZipBigMB * 1MB }
     if ($Needed -contains 'column') { $files += $scale.ColsDirs * ($scale.ColsDirFiles + 1) + $scale.ColsFiles }
@@ -393,10 +398,10 @@ function New-Fixture {
     [System.IO.Directory]::CreateDirectory($work) | Out-Null
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $timer = [System.Diagnostics.Stopwatch]::StartNew()
-    if ($Needed -contains 'navigate' -or $Needed -contains 'filter' -or $Needed -contains 'zip') {
+    if ($Needed -contains 'navigate' -or $Needed -contains 'filter' -or $Needed -contains 'zip' -or $Needed -contains 'tabs') {
         New-EmptyFiles -Dir $fixtures.Files10k -Count $scale.Files10k
     }
-    if ($Needed | Where-Object { $_ -eq 'idle' -or $_ -like 'split*' }) {
+    if ($Needed | Where-Object { $_ -in @('idle', 'tabs-idle') -or $_ -like 'split*' }) {
         New-EmptyFiles -Dir $fixtures.Files1k -Count $scale.Files1k
     }
     if ($Needed -contains 'complete') {
@@ -1127,6 +1132,25 @@ try {
             @('ui_max_ms', 'UI 단일 작업 최대')
         )
         Test-Limit $rows 'idle_pws_mb' 'max' 150 'NFR-04 (3) 4분할 유휴 메모리'
+    }
+
+    if ($Scenario -contains 'tabs') {
+        $rows = Invoke-Scenario -Name 'tabs' -Folder $fixtures.Files10k -Count $Runs -Idle 0
+        $profiles += @($rows | ForEach-Object { $_.profile })
+        Show-Table -Rows $rows -Metrics $splitMetrics
+        $judged = Select-Judged $rows
+        Test-Limit $judged 'pane_first_item_ms' 'median' 100 'NFR-03 탭 전환 -> 항목 표시'
+        Test-Limit $judged 'ui_max_ms' 'max' 50 'NFR-03 UI 단일 작업 (tabs)'
+    }
+
+    if ($Scenario -contains 'tabs-idle') {
+        $rows = Invoke-Scenario -Name 'tabs-idle' -Folder $fixtures.Files1k -Count 1 -Idle $IdleSeconds
+        $profiles += @($rows | ForEach-Object { $_.profile })
+        Show-Table -Rows $rows -Metrics @(
+            @('idle_pws_mb', "$IdleSeconds 초 유휴 뒤 PrivateWorkingSetSize (MB)"),
+            @('idle_private_mb', "$IdleSeconds 초 유휴 뒤 PrivateUsage (MB)")
+        )
+        Test-Limit $rows 'idle_pws_mb' 'max' 100 'NFR-04 탭 8개 유휴 메모리'
     }
 
     if ($Scenario -contains 'split-fault') {

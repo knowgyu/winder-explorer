@@ -2917,3 +2917,11 @@ Winder같은거 어때"
 **Context**: Operations - Deployment Execution (기존 게시 위임 범위, 수정 릴리스)
 
 ---
+
+## v1.0.2 릴리스 - 탭 전환과 깜빡임
+**Timestamp**: 2026-12-24T06:54:27Z
+**User Input**: "그냥 합치기" / "배포까지해 공개랑비공개둘다"
+**AI Response**: "perf/tabs-keepalive (2dacddc) 를 main 에 fast-forward, 버전 1.0.2. 못 잰 측정 6개 (split · split-drag · navigate · column · tabs-idle · column-watch) 는 사용자 결정으로 재지 않음. 개발 저장소 (private) · 공개 저장소 양쪽에 태그 · 릴리스"
+**Context**: Operations - Deployment Execution (수정 릴리스)
+
+---

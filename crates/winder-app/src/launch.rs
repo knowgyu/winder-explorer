@@ -64,6 +64,10 @@ pub enum FolderScenario {
     SplitIdle,
     /// U5 pane 열거 멈춤 주입 격리 (NFR-06, debug 빌드).
     SplitFault,
+    /// 탭 오가기 (1만 항목 탭 ↔ 상위 폴더 탭): 전환 첫 그리기 · 항목 표시 · UI 단일 작업.
+    Tabs,
+    /// 탭 8개를 연 뒤 유휴 메모리 (NFR-04).
+    TabsIdle,
 }
 
 impl FolderScenario {
@@ -85,6 +89,8 @@ impl FolderScenario {
             Self::SplitDrag => "split-drag",
             Self::SplitIdle => "split-idle",
             Self::SplitFault => "split-fault",
+            Self::Tabs => "tabs",
+            Self::TabsIdle => "tabs-idle",
         }
     }
 
@@ -101,16 +107,21 @@ impl FolderScenario {
         )
     }
 
-    /// U5 분할 시나리오 (`measure/split.rs` 가 진행).
+    /// U5 분할 · 탭 시나리오 (`measure/split.rs` 가 진행).
     pub fn is_split(self) -> bool {
         matches!(
             self,
-            Self::Split | Self::SplitDrag | Self::SplitIdle | Self::SplitFault
+            Self::Split
+                | Self::SplitDrag
+                | Self::SplitIdle
+                | Self::SplitFault
+                | Self::Tabs
+                | Self::TabsIdle
         )
     }
 
     /// 전체 시나리오 (`tools/measure-folder.ps1 -Scenario` 이름 순).
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 17] = [
         Self::Navigate,
         Self::Idle,
         Self::Filter,
@@ -126,6 +137,8 @@ impl FolderScenario {
         Self::SplitDrag,
         Self::SplitIdle,
         Self::SplitFault,
+        Self::Tabs,
+        Self::TabsIdle,
     ];
 
     /// 이름 해석 (대소문자 무시).
@@ -571,6 +584,8 @@ mod tests {
                 "split-drag",
                 "split-idle",
                 "split-fault",
+                "tabs",
+                "tabs-idle",
             ]
         );
         for scenario in FolderScenario::ALL {

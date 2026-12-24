@@ -5,12 +5,12 @@
 //! - 내용: 아이콘 글꼴 글자 (Segoe Fluent Icons → Segoe MDL2 Assets) + 글자 (선택) + 아래 화살표 (메뉴 단추).
 //!   자리가 모자라면 글자를 빼고 아이콘 (+ 화살표) 만, 아이콘 글꼴이 없으면 글자만 (FR-34 대체)
 //! - 마우스 올림 추적: 단추를 하위 클래스로 감싸 (`SetWindowSubclass`) `WM_MOUSEMOVE` · `WM_MOUSELEAVE` 로
-//!   UI 스레드 집합에 넣고 빼며 다시 그린다. 자체 그리기 단추는 시스템이 올림 상태를 알려 주지 않기 때문
+//!   UI 스레드 목록에 넣고 빼며 다시 그린다 (120 ms 번짐, `motion`). 자체 그리기 단추는 시스템이 올림 상태를 알려 주지 않기 때문
 
-use std::cell::RefCell;
-use std::collections::HashSet;
+use std::cell::{Cell, RefCell};
 use std::mem::size_of;
 use std::rc::Rc;
+use std::time::Instant;
 
 use winder_core::theme::{Palette, Rgb, tokens};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, SIZE, WPARAM};
@@ -22,11 +22,12 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED};
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
-use windows::Win32::UI::WindowsAndMessaging::{WM_MOUSEMOVE, WM_NCDESTROY};
+use windows::Win32::UI::WindowsAndMessaging::{KillTimer, WM_MOUSEMOVE, WM_NCDESTROY, WM_TIMER};
 
 /// `WM_MOUSELEAVE` (windows crate 는 Controls 쪽에만 둠).
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
+use super::motion::{self, Fades};
 use super::{GdiFont, fill, text_with};
 use crate::geometry::{Rect, scale};
 
@@ -36,13 +37,17 @@ const ICON_FONTS: [&str; 2] = ["Segoe Fluent Icons", "Segoe MDL2 Assets"];
 const CHEVRON: char = '\u{E70D}';
 /// 하위 클래스 번호.
 const SUBCLASS_ID: usize = 0x5744_4942; // "WDIB"
+/// 번짐 타이머 번호 (단추 창 소유).
+const TIMER_FADE: usize = 0x5744;
 
 /// (DPI, 글자 크기 DIP) 별 아이콘 글꼴 (없으면 `None`).
 type FontCache = Vec<((u32, i32), Option<Rc<GdiFont>>)>;
 
 thread_local! {
-    /// 마우스가 올라가 있는 단추 (UI 스레드 전용).
-    static HOT: RefCell<HashSet<isize>> = RefCell::new(HashSet::new());
+    /// 단추별 마우스 올림 (UI 스레드 전용).
+    static HOT: RefCell<Vec<(isize, Fades<()>)>> = const { RefCell::new(Vec::new()) };
+    /// 마우스가 올라가 있는 단추 (없으면 0).
+    static TRACKED: Cell<isize> = const { Cell::new(0) };
     /// 아이콘 글꼴 (DPI, 크기 DIP) 별 1개.
     static FONTS: RefCell<FontCache> = const { RefCell::new(Vec::new()) };
 }
@@ -67,9 +72,39 @@ pub(crate) fn track_hover(button: HWND) {
     let _ = unsafe { SetWindowSubclass(button, Some(hover_proc), SUBCLASS_ID, 0) };
 }
 
-/// 마우스가 올라가 있는지.
-pub(crate) fn is_hot(button: HWND) -> bool {
-    HOT.with(|hot| hot.borrow().contains(&(button.0 as isize)))
+/// 마우스 올림 정도 (0 ~ 1).
+fn heat(button: HWND) -> f32 {
+    let key = button.0 as isize;
+    HOT.with(|hot| {
+        let hot = hot.borrow();
+        let fades = hot.iter().find(|(k, _)| *k == key);
+        fades.map_or(0.0, |(_, f)| f.value((), Instant::now()))
+    })
+}
+
+/// 올라감 · 떠남을 적고 다시 그리기를 시작한다. 반환 = 새로 올라감.
+fn turn(button: HWND, on: bool) -> bool {
+    let key = button.0 as isize;
+    let animate = motion::enabled();
+    HOT.with(|hot| {
+        let mut hot = hot.borrow_mut();
+        if !hot.iter().any(|(k, _)| *k == key) {
+            hot.push((key, Fades::default()));
+        }
+        if let Some((_, fades)) = hot.iter_mut().find(|(k, _)| *k == key) {
+            fades.set(if on { &[()] } else { &[] }, Instant::now(), animate);
+        }
+    });
+    if animate {
+        motion::start_timer(button, TIMER_FADE);
+    }
+    // SAFETY: 우리 단추 창.
+    let _ = unsafe { InvalidateRect(Some(button), None, false) };
+    on
+}
+
+fn tracked(key: isize) -> bool {
+    TRACKED.with(|t| t.get() == key)
 }
 
 unsafe extern "system" fn hover_proc(
@@ -82,7 +117,7 @@ unsafe extern "system" fn hover_proc(
 ) -> LRESULT {
     let key = hwnd.0 as isize;
     match msg {
-        WM_MOUSEMOVE if HOT.with(|hot| hot.borrow_mut().insert(key)) => {
+        WM_MOUSEMOVE if !tracked(key) && turn(hwnd, true) => {
             let mut track = TRACKMOUSEEVENT {
                 cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                 dwFlags: TME_LEAVE,
@@ -90,17 +125,32 @@ unsafe extern "system" fn hover_proc(
                 dwHoverTime: 0,
             };
             // SAFETY: 지역 구조체, 우리 단추 창.
+            let _ = unsafe { TrackMouseEvent(&mut track) };
+            TRACKED.with(|t| t.set(key));
+        }
+        WM_MOUSELEAVE => {
+            if tracked(key) {
+                TRACKED.with(|t| t.set(0));
+            }
+            turn(hwnd, false);
+        }
+        WM_TIMER if wparam.0 == TIMER_FADE => {
+            let moving = HOT.with(|hot| {
+                let mut hot = hot.borrow_mut();
+                let fades = hot.iter_mut().find(|(k, _)| *k == key);
+                fades.is_some_and(|(_, f)| f.tick(Instant::now()))
+            });
+            // SAFETY: 우리 단추 창과 이 하위 클래스가 켠 타이머.
             unsafe {
-                let _ = TrackMouseEvent(&mut track);
+                if !moving {
+                    let _ = KillTimer(Some(hwnd), TIMER_FADE);
+                }
                 let _ = InvalidateRect(Some(hwnd), None, false);
             }
-        }
-        WM_MOUSELEAVE if HOT.with(|hot| hot.borrow_mut().remove(&key)) => {
-            // SAFETY: 우리 단추 창.
-            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            return LRESULT(0);
         }
         WM_NCDESTROY => {
-            HOT.with(|hot| hot.borrow_mut().remove(&key));
+            HOT.with(|hot| hot.borrow_mut().retain(|(k, _)| *k != key));
             // SAFETY: 위에서 붙인 하위 클래스를 뗀다.
             let _ = unsafe { RemoveWindowSubclass(hwnd, Some(hover_proc), SUBCLASS_ID) };
         }
@@ -214,19 +264,22 @@ pub(crate) fn paint(
     dpi: u32,
     text_font: Option<&GdiFont>,
 ) {
-    let hdc = item.hDC;
     let rc = item.rcItem;
+    // 바탕 → 올림 표시 → 글자를 메모리에 그린 뒤 한 번에 옮긴다.
+    let buffer = super::PaintBuffer::new(item.hDC, rc);
+    let hdc = buffer.as_ref().map_or(item.hDC, super::PaintBuffer::hdc);
     let rect = Rect::new(rc.left, rc.top, rc.right, rc.bottom);
     let pressed = item.itemState.0 & ODS_SELECTED.0 != 0;
     let disabled = item.itemState.0 & ODS_DISABLED.0 != 0;
     let focused = item.itemState.0 & ODS_FOCUS.0 != 0;
-    let hot = !disabled && is_hot(item.hwndItem);
+    let heat = if disabled { 0.0 } else { heat(item.hwndItem) };
     let radius = scale(tokens::RADIUS_CONTROL, dpi);
     fill(hdc, rect, base);
     if pressed {
         round_rect(hdc, rect, radius, palette.pressed, None);
-    } else if hot {
-        round_rect(hdc, rect, radius, palette.hover, None);
+    } else if heat > 0.0 {
+        let color = base.mix(palette.hover, heat);
+        round_rect(hdc, rect, radius, color, None);
     }
     if focused {
         let stroke = scale(tokens::FOCUS_STROKE, dpi).max(1);

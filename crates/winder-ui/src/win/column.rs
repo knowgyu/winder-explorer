@@ -63,7 +63,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::PCWSTR;
 
 use super::app::ops_measure::{self, OpsFault};
-use super::app::{self, Inner, column_ui};
+use super::app::{self, Inner, column_ui, column_ui::ColumnMark, column_ui::ColumnMarks};
 use super::icons::IconCache;
 use super::render::RenderContext;
 use super::{
@@ -420,6 +420,44 @@ impl ColumnView {
         }
         super::set_visible(self.hwnd, shown);
         self.place_preview(inner);
+    }
+
+    /// 스크롤 위치를 꺼내고 열 화면 상태를 비운다 (열 번호는 탭마다 0 부터라 섞이면 안 됨).
+    pub(crate) fn take_marks(&self) -> ColumnMarks {
+        self.end_rename(false);
+        let mut st = self.st.borrow_mut();
+        let columns = std::mem::take(&mut st.cols)
+            .into_iter()
+            .map(|c| ColumnMark {
+                id: c.id,
+                scroll: c.scroll,
+                focus: c.focus,
+            })
+            .collect();
+        st.filtered = None;
+        st.pending_select = None;
+        st.pending_rename = None;
+        ColumnMarks {
+            x: std::mem::take(&mut st.scroll_x),
+            columns,
+        }
+    }
+
+    /// 스크롤 위치를 넣는다 ([`Self::take_marks`] 의 짝).
+    pub(crate) fn put_marks(&self, marks: ColumnMarks) {
+        let mut st = self.st.borrow_mut();
+        st.scroll_x = marks.x;
+        st.cols = marks
+            .columns
+            .into_iter()
+            .map(|c| ColUi {
+                scroll: c.scroll,
+                focus: c.focus,
+                ..ColUi::new(c.id)
+            })
+            .collect();
+        st.filtered = None;
+        st.seen = None;
     }
 
     /// 그리기 대상이 있는지.

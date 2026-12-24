@@ -39,7 +39,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use winder_core::column::{GraphicsStatus, RESCAN_MIN, WATCH_LIMIT, next_rescan_at};
+use winder_core::column::{ColumnId, GraphicsStatus, RESCAN_MIN, WATCH_LIMIT, next_rescan_at};
 use winder_core::state::Command;
 use winder_core::strings::{StrKey, text, text_with};
 use winder_core::task::{ItemId, Location, PaneId};
@@ -257,6 +257,40 @@ pub(crate) fn layout(inner: &Inner, pane: PaneId, content: Rect) {
     if let Some(view) = view(inner, pane) {
         place(view.hwnd(), content);
         view.place_preview(inner);
+    }
+}
+
+/// 칼럼뷰 스크롤 위치 (탭 보관함이 탭마다 가짐).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct ColumnMarks {
+    /// 가로.
+    pub(crate) x: i32,
+    /// 열마다 (모델의 열 순서).
+    pub(crate) columns: Vec<ColumnMark>,
+}
+
+/// 열 1개의 위치.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ColumnMark {
+    pub(crate) id: ColumnId,
+    /// 세로 스크롤 (픽셀).
+    pub(crate) scroll: i32,
+    /// 마지막 포커스 항목 · 그 행.
+    pub(crate) focus: Option<(ItemId, usize)>,
+}
+
+/// 탭을 떠남: 보이던 칼럼뷰 창을 감추고 스크롤 위치를 꺼낸다. 창은 남겨 다음 탭의 같은 pane 이 다시 쓴다.
+pub(crate) fn take_marks(inner: &Inner, pane: PaneId) -> Option<ColumnMarks> {
+    let view = shown_view(inner, pane)?;
+    let marks = view.take_marks();
+    view.set_shown(inner, false);
+    Some(marks)
+}
+
+/// 돌아온 탭의 스크롤 위치를 넣는다 (없으면 처음 상태). 칼럼뷰를 보이기 전에 부른다.
+pub(crate) fn put_marks(inner: &Inner, pane: PaneId, marks: Option<ColumnMarks>) {
+    if let Some(view) = view(inner, pane) {
+        view.put_marks(marks.unwrap_or_default());
     }
 }
 

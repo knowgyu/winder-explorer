@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use winder_core::layout::{LayoutKind, Splitter, drag_ratio};
 use winder_core::state::{Command, Residency};
-use winder_core::task::PaneId;
+use winder_core::task::{Location, PaneId};
 use winder_shell::{log_debug, log_error, log_warn};
 use windows::Win32::Foundation::{LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{HDC, ScreenToClient};
@@ -23,17 +23,19 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetDoubleClickTime, GetFocus, ReleaseCapture, SetCapture,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetMessagePos, GetWindowRect, IDC_SIZEALL, IDC_SIZENS, IDC_SIZEWE, LoadCursorW, MSG,
-    PostMessageW, SetCursor, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN,
-    WM_SYSKEYDOWN,
+    GetMessagePos, GetQueueStatus, GetWindowRect, IDC_SIZEALL, IDC_SIZENS, IDC_SIZEWE, KillTimer,
+    LoadCursorW, MSG, PostMessageW, QS_KEY, QS_MOUSEBUTTON, SetCursor, SetTimer, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN, WM_SYSKEYDOWN,
 };
 
+use super::super::explorer::ViewMarks;
+use super::tab_cache::{self, Change, Kept};
 use super::{
     Inner, PaneUi, column_ui, computed_layout, create_window, dispatch, focus_content,
     show_default_view,
 };
 use crate::geometry::{Rect, scale};
-use crate::ids::{CLASS_PANE_STATUS, IDC_PANE_STATUS_FIRST};
+use crate::ids::{CLASS_PANE_STATUS, IDC_PANE_STATUS_FIRST, TIMER_SCROLL_BACK, TIMER_SPLIT_JOB};
 use crate::layout::SplitterBand;
 use crate::nav::BrowserSlot;
 use crate::win::{WM_APP_SPLIT, fill};
@@ -42,6 +44,9 @@ use crate::win::{WM_APP_SPLIT, fill};
 /// S22 측정 (경계 끌기 UI 최대 51.5 · 55.7 ms > 50 ms) 으로 대체 방식 사용: 끄는 동안 반투명 경계 선만 옮기고
 /// 놓을 때 1회 배치.
 pub(crate) const SPLITTER_LIVE: bool = false;
+
+/// 입력이 밀려 있을 때 셸 보기 만들기를 미루는 최대 시간.
+const DEFER_LIMIT: Duration = Duration::from_millis(150);
 
 /// 대기열 일 1개.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +59,15 @@ enum Job {
     Create(PaneId),
     /// 방금 만든 셸 보기의 첫 이동 (pane 의 보존 위치, D-U5-02).
     Navigate(PaneId),
+    /// 보관하지 않게 된 셸 보기 1개 없애기 (다른 일이 모두 끝난 뒤).
+    Doom,
+}
+
+/// 보관한 보기 없이 돌아온 pane 이 첫 이동 때 쓸 것.
+#[derive(Default)]
+struct Returning {
+    marks: Option<ViewMarks>,
+    change: Option<Change>,
 }
 
 /// 경계 끌기 중.
@@ -67,11 +81,19 @@ struct Drag {
 }
 
 /// U5 분할 화면 상태 (UI 스레드 전용).
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct SplitUi {
     jobs: VecDeque<Job>,
     posted: bool,
+    /// 입력이 밀려 만들기를 미루기 시작한 때.
+    deferred: Option<Instant>,
+    /// 없앨 셸 보기 (메시지 1개에 1개, [`Job::Doom`]).
+    doomed: Vec<Rc<super::ExplorerHost>>,
+    /// 다시 만든 보기에 되살릴 기록 (pane 마다 1개).
+    returning: Vec<(PaneId, Returning)>,
     drag: Option<Drag>,
+    /// 새 탭을 여는 동안 덮어 둔 그림.
+    pub(super) cover: Option<super::cover::Cover>,
     /// 마지막 경계 누름 (두 번 클릭 판정).
     last_press: Option<(Splitter, Instant)>,
 }
@@ -86,18 +108,126 @@ pub(crate) fn show_pane(inner: &Inner, pane: PaneId) {
     }
     {
         let mut ui = inner.split_ui.borrow_mut();
-        // U15: 해제 전에 다시 보이면 (탭 전환 = 같은 pane 번호를 다른 탭 상태로 재사용) 셸 보기는 남아 있으므로
-        // 보존 위치로 다시 이동해야 한다.
+        // 같은 탭에서 해제 전에 다시 보이면 (레이아웃을 빠르게 오감) 셸 보기는 남아 있으므로 만들기는 건너뛰고
+        // 보존 위치로만 다시 이동한다.
         let swapped = ui.jobs.contains(&Job::Release(pane));
         ui.jobs.retain(|j| {
             *j != Job::Release(pane) && *j != Job::Create(pane) && *j != Job::Navigate(pane)
         });
+        ui.returning.retain(|(p, _)| *p != pane);
         ui.jobs.push_back(Job::Create(pane));
         if swapped {
             ui.jobs.push_back(Job::Navigate(pane));
         }
     }
+    if let Some(kept) = tab_cache::take(inner, pane) {
+        reinstate(inner, pane, kept);
+    }
     post(inner);
+}
+
+/// 돌아온 탭의 pane: 보관한 셸 보기를 다시 보이거나, 없으면 새 보기가 되살릴 기록을 남긴다.
+fn reinstate(inner: &Inner, pane: PaneId, kept: Kept) {
+    column_ui::put_marks(inner, pane, kept.columns);
+    let Some((serial, host)) = kept.host else {
+        inner.split_ui.borrow_mut().returning.push((
+            pane,
+            Returning {
+                marks: kept.marks,
+                change: kept.change,
+            },
+        ));
+        return;
+    };
+    inner
+        .split_ui
+        .borrow_mut()
+        .jobs
+        .retain(|j| *j != Job::Create(pane) && *j != Job::Navigate(pane));
+    let replaced = inner
+        .panes
+        .borrow_mut()
+        .iter_mut()
+        .find(|p| p.id == pane)
+        .and_then(|p| {
+            p.default_hidden = kept.default_hidden;
+            p.browsers.put_current(serial, Rc::clone(&host))
+        });
+    if let Some(old) = replaced {
+        doom(inner, old);
+    }
+    if kept.default_hidden {
+        column_ui::show_default_view(inner, pane, false);
+    } else {
+        host.set_rect(super::pane_content_rect(inner, pane));
+        host.set_shown(true);
+        watch_scroll(inner);
+    }
+    if kept.stale
+        && let Err(error) = host.refresh()
+    {
+        log_debug!("돌아온 탭 새로 고침 실패: {error}");
+    }
+    if let Some(change) = kept.change {
+        follow_change(inner, pane, change);
+    }
+    super::split_measure_shown(inner, pane);
+}
+
+/// 숨은 동안 사라지거나 이름이 바뀐 폴더를 돌아온 뒤 처리한다 (보고 있을 때 바뀐 것과 같은 명령).
+fn follow_change(inner: &Inner, pane: PaneId, change: Change) {
+    let command = match change {
+        Change::Vanished => Command::LocationVanished(pane),
+        Change::Renamed(id) => {
+            let name = super::display_name(&id);
+            Command::LocationRenamed(pane, Location::Item { id, name })
+        }
+    };
+    dispatch(inner, command);
+}
+
+/// 탭을 떠나는 pane 의 대기 일을 지운다. 반환 = 셸 보기가 있어도 보관할 것이 아님 (해제 대기 · 첫 이동 전).
+pub(super) fn cancel_jobs(inner: &Inner, pane: PaneId) -> bool {
+    let mut ui = inner.split_ui.borrow_mut();
+    let unfinished =
+        ui.jobs.contains(&Job::Release(pane)) || ui.jobs.contains(&Job::Navigate(pane));
+    ui.jobs.retain(|j| {
+        !matches!(j, Job::Release(p) | Job::Create(p) | Job::Navigate(p) | Job::Resize(p) if *p == pane)
+    });
+    ui.returning.retain(|(p, _)| *p != pane);
+    unfinished
+}
+
+/// 셸 보기를 감추고 없애기 대기열에 넣는다.
+pub(super) fn doom(inner: &Inner, host: Rc<super::ExplorerHost>) {
+    host.set_shown(false);
+    {
+        let mut ui = inner.split_ui.borrow_mut();
+        ui.doomed.push(host);
+        if !ui.jobs.contains(&Job::Doom) {
+            ui.jobs.push_back(Job::Doom);
+        }
+    }
+    post(inner);
+}
+
+/// 셸 보기 1개를 없앤다. 보이는 pane 의 일이 남아 있으면 그것부터.
+fn doom_one(inner: &Inner) {
+    let host = {
+        let mut ui = inner.split_ui.borrow_mut();
+        let host = if ui.jobs.is_empty() {
+            ui.doomed.pop()
+        } else {
+            None
+        };
+        if !ui.doomed.is_empty() {
+            ui.jobs.push_back(Job::Doom);
+        }
+        host
+    };
+    if let Some(host) = host {
+        host.destroy();
+    }
 }
 
 /// `Effect::ParkPane`: 해제를 생성보다 앞에 줄 세운다 (해제 먼저, NFR Design Q2-A).
@@ -171,13 +301,71 @@ fn resize(inner: &Inner, pane: PaneId) {
 }
 
 fn post(inner: &Inner) {
+    let hwnd = inner.hwnd.get();
     let mut ui = inner.split_ui.borrow_mut();
     if ui.posted || ui.jobs.is_empty() {
         return;
     }
+    // 탭 · 레이아웃을 빠르게 넘기는 중이면 (누른 키 · 단추가 밀려 있음) 지나가는 pane 의 셸 보기를 만들지 않는다.
+    // 게시한 메시지는 입력보다 먼저 처리되므로, 입력보다 뒤에 오는 타이머로 미룬다. 입력이 끊이지 않아도
+    // [`DEFER_LIMIT`] 가 지나면 만든다 (다음 입력 때 [`pre_translate`] 가 확인).
+    if matches!(ui.jobs.front(), Some(Job::Create(_) | Job::Doom)) && input_waiting() {
+        let since = *ui.deferred.get_or_insert_with(Instant::now);
+        if since.elapsed() < DEFER_LIMIT
+            // SAFETY: 우리 주 창의 1회용 타이머 (같은 번호 = 다시 시작).
+            && unsafe { SetTimer(Some(hwnd), TIMER_SPLIT_JOB, 1, None) } != 0
+        {
+            return;
+        }
+    }
+    if ui.deferred.take().is_some() {
+        // SAFETY: 우리 주 창의 타이머 (없으면 실패를 무시).
+        let _ = unsafe { KillTimer(Some(hwnd), TIMER_SPLIT_JOB) };
+    }
     // SAFETY: 우리 주 창에 앱 메시지. 게시 실패 시 다음 요청에서 재시도한다.
-    ui.posted =
-        unsafe { PostMessageW(Some(inner.hwnd.get()), WM_APP_SPLIT, WPARAM(0), LPARAM(0)) }.is_ok();
+    ui.posted = unsafe { PostMessageW(Some(hwnd), WM_APP_SPLIT, WPARAM(0), LPARAM(0)) }.is_ok();
+}
+
+/// 다시 만든 보기의 스크롤을 잠시 뒤 확인하게 한다 ([`TIMER_SCROLL_BACK`]).
+pub(crate) fn watch_scroll(inner: &Inner) {
+    let panes = inner.panes.borrow();
+    if panes
+        .iter()
+        .filter_map(|p| p.browsers.current())
+        .any(|h| h.scroll_pending())
+    {
+        // SAFETY: 우리 주 창의 짧은 타이머 (같은 번호 = 다시 시작).
+        unsafe { SetTimer(Some(inner.hwnd.get()), TIMER_SCROLL_BACK, 15, None) };
+    }
+}
+
+/// [`TIMER_SCROLL_BACK`]: 되살린 스크롤이 자리를 지킬 때까지 다시 옮긴다.
+pub(crate) fn on_scroll_back(inner: &Inner) {
+    let hosts: Vec<_> = inner
+        .panes
+        .borrow()
+        .iter()
+        .filter_map(|p| p.browsers.current().cloned())
+        .collect();
+    let waiting = hosts.iter().filter(|h| h.retry_scroll()).count() > 0;
+    if !waiting {
+        // SAFETY: 우리 주 창의 타이머를 끈다.
+        let _ = unsafe { KillTimer(Some(inner.hwnd.get()), TIMER_SCROLL_BACK) };
+    }
+}
+
+/// [`TIMER_SPLIT_JOB`]: 밀린 입력을 다 처리함 → 미룬 일을 이어서 한다.
+pub(crate) fn on_deferred(inner: &Inner) {
+    // SAFETY: 우리 주 창의 1회용 타이머를 끈다.
+    let _ = unsafe { KillTimer(Some(inner.hwnd.get()), TIMER_SPLIT_JOB) };
+    post(inner);
+}
+
+/// 이 스레드 큐에 처리하지 않은 키 · 마우스 단추가 있는지 (마우스 이동은 세지 않음).
+fn input_waiting() -> bool {
+    // SAFETY: 이 스레드 큐 상태 조회 (상위 16비트 = 큐에 있는 종류).
+    let status = unsafe { GetQueueStatus(QS_KEY | QS_MOUSEBUTTON) };
+    (status >> 16) & (QS_KEY.0 | QS_MOUSEBUTTON.0) != 0
 }
 
 /// `WM_APP_SPLIT`: 대기열 일 1개 처리 → 남았으면 다음 메시지.
@@ -192,6 +380,7 @@ pub(crate) fn on_job(inner: &Inner) {
         Some(Job::Release(pane)) => release(inner, pane),
         Some(Job::Create(pane)) => create(inner, pane),
         Some(Job::Navigate(pane)) => first_navigate(inner, pane),
+        Some(Job::Doom) => doom_one(inner),
         None => {}
     }
     post(inner);
@@ -271,6 +460,24 @@ fn create(inner: &Inner, pane: PaneId) {
         );
         match created {
             Ok(host) => {
+                let filter = inner.state.borrow().pane(pane).and_then(|p| {
+                    let id = p.location.item_id().cloned();
+                    (!p.filter.text.is_empty())
+                        .then(|| (id, p.filter.text.clone(), p.filter.set.clone()))
+                });
+                if let Some((id, text, set)) = filter {
+                    host.set_filter(id, &text, set.filter(|s| s.text == text.trim()));
+                }
+                let marks = {
+                    let mut ui = inner.split_ui.borrow_mut();
+                    ui.returning
+                        .iter_mut()
+                        .find(|(p, _)| *p == pane)
+                        .and_then(|(_, r)| r.marks.take())
+                };
+                if let Some(marks) = marks {
+                    host.restore_marks(marks);
+                }
                 if let Some(p) = inner.panes.borrow_mut().iter_mut().find(|p| p.id == pane) {
                     p.browsers.install(serial, Rc::new(host));
                 }
@@ -286,6 +493,7 @@ fn create(inner: &Inner, pane: PaneId) {
                 return;
             }
         }
+        super::cover::raise(inner);
         if column {
             show_default_view(inner, pane, false);
         }
@@ -306,7 +514,22 @@ fn first_navigate(inner: &Inner, pane: PaneId) {
     if residency(inner, pane) != Some(Residency::Live) {
         return;
     }
-    let Some(location) = inner.state.borrow().pane(pane).map(|p| p.location.clone()) else {
+    let change = {
+        let mut ui = inner.split_ui.borrow_mut();
+        let at = ui.returning.iter().position(|(p, _)| *p == pane);
+        at.and_then(|i| ui.returning.remove(i).1.change)
+    };
+    if let Some(change) = change {
+        // 사라진 위치 · 옛 이름으로는 이동하지 않고 바로 따라간다.
+        follow_change(inner, pane, change);
+        return;
+    }
+    // 보기를 만드는 동안 요청한 이동이 있으면 그 대상으로 바로 간다.
+    let location = inner.state.borrow().pane(pane).map(|p| {
+        let pending = p.nav.pending.as_ref();
+        pending.map_or_else(|| p.location.clone(), |n| n.target.clone())
+    });
+    let Some(location) = location else {
         return;
     };
     let Some(host) = inner.browser(pane) else {
@@ -323,6 +546,7 @@ fn first_navigate(inner: &Inner, pane: PaneId) {
         pane.0,
         started.elapsed().as_secs_f64() * 1000.0
     );
+    super::cover::raise(inner);
     super::split_measure_shown(inner, pane);
 }
 
@@ -428,6 +652,13 @@ pub(crate) fn paint(inner: &Inner, hdc: HDC) {
 
 /// 번역 전 (모든 메시지): 마우스 누름 = 누른 곳의 pane, 키 누름 = 포커스 창의 pane 을 활성화 (포커스 이동 없음).
 pub(crate) fn pre_translate(inner: &Inner, msg: &MSG) {
+    if inner
+        .split_ui
+        .try_borrow()
+        .is_ok_and(|ui| ui.deferred.is_some())
+    {
+        post(inner);
+    }
     let point = match msg.message {
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
             // SAFETY: 이 메시지의 화면 좌표 (마지막으로 꺼낸 메시지).
@@ -704,8 +935,13 @@ fn apply_drag(inner: &Inner, splitter: Splitter, x: i32, y: i32) {
 pub(crate) fn teardown(inner: &Inner) {
     let mut ui = inner.split_ui.borrow_mut();
     ui.jobs.clear();
+    let doomed = std::mem::take(&mut ui.doomed);
     if let Some(drag) = ui.drag.take() {
         destroy_ghost(drag.ghost);
+    }
+    drop(ui);
+    for host in doomed {
+        host.destroy();
     }
 }
 

@@ -44,7 +44,7 @@ const ARROW: &str = "\u{203A}";
 
 /// 그리기 (`WM_PAINT`).
 pub(super) fn paint(view: &ColumnView, inner: &Inner) {
-    let painter = Painter::begin(view.hwnd);
+    let painter = Painter::direct(view.hwnd);
     let palette = inner.palette();
     let metrics = Metrics::of(view.hwnd);
     if view.st.borrow().render.is_none() {

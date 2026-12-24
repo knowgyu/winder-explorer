@@ -50,7 +50,7 @@ use winder_shell::pidl::Pidl;
 #[cfg(debug_assertions)]
 use winder_shell::probe::PanicSite;
 use windows::Win32::Foundation::{
-    E_NOINTERFACE, E_NOTIMPL, E_POINTER, HWND, PROPERTYKEY, S_FALSE, S_OK,
+    E_NOINTERFACE, E_NOTIMPL, E_POINTER, HWND, LPARAM, PROPERTYKEY, S_FALSE, S_OK, WPARAM,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, DISPATCH_FLAGS, DISPPARAMS, EXCEPINFO,
@@ -60,6 +60,7 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Ole::IObjectWithSite;
 use windows::Win32::System::SystemServices::{SFGAO_FOLDER, SFGAO_STREAM};
 use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Controls::SetScrollInfo;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::Shell::Common::{ITEMIDLIST, STRRET};
 use windows::Win32::UI::Shell::PropertiesSystem::{
@@ -81,7 +82,11 @@ use windows::Win32::UI::Shell::{
     SVGIO_SELECTION, SVSI_DESELECTOTHERS, SVSI_EDIT, SVSI_ENSUREVISIBLE, SVSI_FOCUSED, SVSI_SELECT,
     SVUIA_ACTIVATE_FOCUS, StrRetToStrW,
 };
-use windows::Win32::UI::WindowsAndMessaging::{IsChild, MSG};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumChildWindows, GA_PARENT, GWL_STYLE, GetAncestor, GetClassNameW, GetParent, GetScrollInfo,
+    GetWindowLongW, IsChild, MSG, SB_CTL, SB_THUMBPOSITION, SBS_VERT, SCROLLINFO, SIF_PAGE,
+    SIF_POS, SIF_RANGE, SW_HIDE, SW_SHOWNA, SendMessageW, ShowWindow, WM_HSCROLL, WM_VSCROLL,
+};
 use windows::core::{
     BOOL, ComObject, Error, GUID, HSTRING, IUnknownImpl, Interface, PWSTR, Ref, implement,
 };
@@ -370,6 +375,53 @@ struct ViewLink {
     pending_select: RefCell<Option<ItemId>>,
     /// 조작 뒤 선택 · 이름 편집 대기 (U3 BR-O-36 · 17, 항목이 보기에 들어올 때까지).
     pending_ops: RefCell<Option<PendingOps>>,
+    /// 다시 만든 보기에 되살릴 스크롤 · 선택 (첫 열거 끝에 1회).
+    marks: RefCell<Option<ViewMarks>>,
+    /// 되살렸지만 아직 확인하지 않은 스크롤 (처음 해 본 때).
+    scroll: RefCell<Option<(Vec<BarMark>, Instant)>>,
+}
+
+/// 되살릴 막대를 기다리는 시간.
+const SCROLL_LIMIT: Duration = Duration::from_secs(1);
+
+/// 선택을 기억하는 항목 수 상한 (넘으면 스크롤 · 초점만).
+const MARKED_SELECTION: usize = 500;
+
+/// 스크롤 막대 1개의 위치 (눈금은 보기 방식마다 다름).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct BarMark {
+    vertical: bool,
+    at: i32,
+    /// 끝 눈금 (모두 보이면 `page` 보다 작음).
+    last: i32,
+    page: i32,
+}
+
+impl BarMark {
+    /// 넘쳐서 움직일 수 있는지.
+    fn scrolls(&self) -> bool {
+        self.page > 0 && self.last >= self.page
+    }
+
+    /// 지금 막대 `now` 에서 같은 자리. 범위가 같으면 그대로, 그사이 항목 수 · 창 크기 · 배율이 바뀌었으면 비율대로.
+    fn position_in(&self, now: &Self) -> i32 {
+        let end = i64::from(now.last) - i64::from(now.page) + 1;
+        let at = if self.last == now.last {
+            i64::from(self.at)
+        } else {
+            i64::from(self.at) * (i64::from(now.last) + 1) / (i64::from(self.last) + 1).max(1)
+        };
+        i32::try_from(at.clamp(0, end.max(0))).unwrap_or(0)
+    }
+}
+
+/// 해제한 보기의 스크롤 · 선택 기록. 항목 = 폴더 기준 상대 식별자.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct ViewMarks {
+    /// 처음 자리가 아닌 스크롤 막대.
+    bars: Vec<BarMark>,
+    selected: Vec<ItemId>,
+    focused: Option<ItemId>,
 }
 
 /// 조작 뒤 선택 · 이름 편집이 이 시간 안에 되지 않으면 그만둔다 (셸 변경 알림이 늦거나 항목이 다른 곳에 생김).
@@ -916,6 +968,8 @@ impl ReleaseTiming {
 /// 기본 보기 1개 (pane 마다).
 pub(crate) struct ExplorerHost {
     last_rect: Cell<Option<Rect>>,
+    /// 주 창.
+    parent: HWND,
     browser: IExplorerBrowser,
     cookie: u32,
     pane: PaneId,
@@ -1021,6 +1075,8 @@ impl ExplorerHost {
                 enum_done: Cell::new(false),
                 pending_select: RefCell::new(None),
                 pending_ops: RefCell::new(None),
+                marks: RefCell::new(None),
+                scroll: RefCell::new(None),
             });
             register_link(pane, serial, &link);
             let events = ComObject::new(BrowserEvents {
@@ -1040,6 +1096,7 @@ impl ExplorerHost {
             };
             let host = Self {
                 last_rect: Cell::new(None),
+                parent,
                 browser,
                 cookie,
                 pane,
@@ -1074,6 +1131,11 @@ impl ExplorerHost {
         }
     }
 
+    /// 지금 폴더의 항목을 다 받았는지.
+    pub(crate) fn listed(&self) -> bool {
+        self.link.enum_done.get()
+    }
+
     /// 지금 보기 창 (DefView, 이동마다 바뀔 수 있음).
     pub(crate) fn view_window(&self) -> Option<HWND> {
         // SAFETY: 살아 있는 보기에서 지금 보기 인터페이스를 얻어 창을 묻는다.
@@ -1105,6 +1167,190 @@ impl ExplorerHost {
             }
             (vtable.TranslateAcceleratorIO)(input.as_raw(), msg) == S_OK
         }
+    }
+
+    /// 창 전체를 감추거나 다시 보인다 (크기 · 스크롤 · 선택은 그대로, 탭 보관용). 보기가 아직 없으면 할 일 없음.
+    pub(crate) fn set_shown(&self, shown: bool) {
+        let Some(mut window) = self.view_window() else {
+            return;
+        };
+        // 기본 보기가 만든 바깥 창 = 주 창 바로 아래 자식.
+        while window != self.parent {
+            // SAFETY: 살아 있는 창의 부모 핸들 조회.
+            let parent = unsafe { GetAncestor(window, GA_PARENT) };
+            if parent == self.parent {
+                // SAFETY: 이 스레드가 소유한 창의 보임 상태만 바꾼다 (활성화하지 않음).
+                let _ = unsafe { ShowWindow(window, if shown { SW_SHOWNA } else { SW_HIDE }) };
+                return;
+            }
+            if parent.is_invalid() {
+                return;
+            }
+            window = parent;
+        }
+    }
+
+    /// 지금 스크롤 · 선택 기록 (보기가 없으면 `None`).
+    pub(crate) fn marks(&self) -> Option<ViewMarks> {
+        // SAFETY: 살아 있는 보기의 지금 폴더 보기에 위치 · 선택을 묻는다. 돌려받은 상대 PIDL 은 복사한 뒤 해제한다.
+        unsafe {
+            let view: IFolderView2 = self.browser.GetCurrentView().ok()?;
+            let item = |index: i32| {
+                let pidl = view.Item(index).ok()?;
+                let id = copy_pidl(pidl);
+                CoTaskMemFree(Some(pidl.cast()));
+                id
+            };
+            let mut selected = Vec::new();
+            if view.ItemCount(SVGIO_SELECTION).ok()? as usize <= MARKED_SELECTION {
+                let mut at = -1;
+                while let Ok(next) = view.GetSelectedItem(at) {
+                    if next <= at {
+                        break;
+                    }
+                    selected.extend(item(next));
+                    at = next;
+                }
+            }
+            Some(ViewMarks {
+                bars: self
+                    .scroll_bars()
+                    .into_iter()
+                    .map(|(_, mark)| mark)
+                    .filter(|mark| mark.at > 0)
+                    .collect(),
+                selected,
+                focused: view.GetFocusedItem().ok().and_then(item),
+            })
+        }
+    }
+
+    /// 보기 안의 스크롤 막대 (창, 지금 위치). 보기 방식에 따라 세로 · 가로 · 둘 다 쓴다.
+    fn scroll_bars(&self) -> Vec<(HWND, BarMark)> {
+        unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> BOOL {
+            let mut class = [0u16; 16];
+            let mut info = SCROLLINFO {
+                cbSize: size_of::<SCROLLINFO>() as u32,
+                fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
+                ..Default::default()
+            };
+            // SAFETY: 열거가 준 창과 지역 버퍼. `found` 는 아래 호출 동안 유효한 지역 변수의 주소.
+            unsafe {
+                let len = GetClassNameW(hwnd, &mut class).max(0) as usize;
+                if String::from_utf16_lossy(&class[..len]) == "ScrollBar"
+                    && GetScrollInfo(hwnd, SB_CTL, &mut info).is_ok()
+                {
+                    let mark = BarMark {
+                        vertical: GetWindowLongW(hwnd, GWL_STYLE) & SBS_VERT != 0,
+                        at: info.nPos,
+                        last: info.nMax,
+                        page: i32::try_from(info.nPage).unwrap_or(i32::MAX),
+                    };
+                    (*(found.0 as *mut Vec<(HWND, BarMark)>)).push((hwnd, mark));
+                }
+            }
+            true.into()
+        }
+        let mut found: Vec<(HWND, BarMark)> = Vec::new();
+        if let Some(view) = self.view_window() {
+            // SAFETY: 살아 있는 보기 창의 자식 열거, 콜백은 이 호출 안에서만 불린다.
+            let _ = unsafe {
+                EnumChildWindows(
+                    Some(view),
+                    Some(each),
+                    LPARAM(std::ptr::from_mut(&mut found) as isize),
+                )
+            };
+        }
+        found
+    }
+
+    /// 막대를 `marks` 자리로 옮긴다 (막대를 끌어 놓은 것과 같은 알림, 모든 보기 방식에서 됨을 실측). 반환 = 모두
+    /// 이미 그 자리. 첫 배치가 끝나기 전에 옮긴 자리는 지워질 수 있어 (가로 · 세로로 다 넘치는 자세히 보기에서 실측)
+    /// 호출자가 거짓이면 잠시 뒤 다시 부른다.
+    fn scroll_to(&self, marks: &[BarMark]) -> bool {
+        let bars = self.scroll_bars();
+        let mut settled = true;
+        for mark in marks {
+            let bar = bars
+                .iter()
+                .find(|(_, now)| now.vertical == mark.vertical && now.scrolls());
+            let Some((hwnd, now)) = bar else {
+                settled = false;
+                continue;
+            };
+            let at = mark.position_in(now);
+            if now.at == at {
+                continue;
+            }
+            settled = false;
+            let info = SCROLLINFO {
+                cbSize: size_of::<SCROLLINFO>() as u32,
+                fMask: SIF_POS,
+                nPos: at,
+                ..Default::default()
+            };
+            let message = if mark.vertical {
+                WM_VSCROLL
+            } else {
+                WM_HSCROLL
+            };
+            let code = SB_THUMBPOSITION.0 as usize | ((at as usize & 0xFFFF) << 16);
+            // SAFETY: 이 스레드가 소유한 보기의 막대와 그 부모. 65,535 를 넘는 위치는 받는 쪽이 막대에서 읽는다.
+            unsafe {
+                SetScrollInfo(*hwnd, SB_CTL, &info, true);
+                if let Ok(parent) = GetParent(*hwnd) {
+                    SendMessageW(
+                        parent,
+                        message,
+                        Some(WPARAM(code)),
+                        Some(LPARAM(hwnd.0 as isize)),
+                    );
+                }
+            }
+        }
+        settled
+    }
+
+    /// 다시 만든 보기의 첫 열거가 끝나면 `marks` 를 되살린다.
+    pub(crate) fn restore_marks(&self, marks: ViewMarks) {
+        *self.link.marks.borrow_mut() = Some(marks);
+    }
+
+    fn apply_marks(&self, marks: &ViewMarks) {
+        // SAFETY: 살아 있는 보기의 지금 폴더 보기 (이 함수 안에서만 씀).
+        let Ok(view) = (unsafe { self.browser.GetCurrentView::<IShellView>() }) else {
+            return;
+        };
+        // `SVSI_SELECT` 없는 호출은 그 항목의 선택을 푼다 (실측): 초점 → 선택 → 스크롤 순서로 한다.
+        if let Some(id) = &marks.focused {
+            select_in(&view, id, SVSI_FOCUSED.0 as u32);
+        }
+        for (n, id) in marks.selected.iter().enumerate() {
+            let first = if n == 0 { SVSI_DESELECTOTHERS.0 } else { 0 };
+            select_in(&view, id, (SVSI_SELECT.0 | first) as u32);
+        }
+        if !self.scroll_to(&marks.bars) {
+            // 옮긴 직후에는 제자리로 보여도 셸이 뒤이어 다시 배치하며 되돌릴 수 있다 (실측) → 잠시 뒤 확인.
+            *self.link.scroll.borrow_mut() = Some((marks.bars.clone(), Instant::now()));
+        }
+    }
+
+    /// 되살린 스크롤을 아직 확인하지 않았는지.
+    pub(crate) fn scroll_pending(&self) -> bool {
+        self.link.scroll.borrow().is_some()
+    }
+
+    /// 되살린 스크롤이 그대로인지 보고 아니면 다시 옮긴다. 반환 = 아직 기다림 ([`SCROLL_LIMIT`] 까지).
+    pub(crate) fn retry_scroll(&self) -> bool {
+        let Some((bars, since)) = self.link.scroll.borrow_mut().take() else {
+            return false;
+        };
+        if self.scroll_to(&bars) || since.elapsed() > SCROLL_LIMIT {
+            return false;
+        }
+        *self.link.scroll.borrow_mut() = Some((bars, since));
+        true
     }
 
     /// 키보드 포커스를 보기로 (UI 활성화 + `SetFocus`).
@@ -1261,6 +1507,10 @@ impl ExplorerHost {
     /// 폴더 보기 열거 끝 (`EnumDone`): 기다리던 항목 선택을 다시 한다.
     pub(crate) fn enum_done(&self) {
         self.link.enum_done.set(true);
+        let marks = self.link.marks.borrow_mut().take();
+        if let Some(marks) = marks {
+            self.apply_marks(&marks);
+        }
         let pending = self.link.pending_select.borrow_mut().take();
         if let Some(id) = pending {
             self.try_select(&id);
@@ -1428,5 +1678,35 @@ impl ExplorerHost {
             destroy: destroyed - unadvised,
             release: released - destroyed,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BarMark;
+
+    #[test]
+    fn a_scroll_mark_returns_to_the_same_place_or_the_same_share() {
+        let bar = |at, last, page| BarMark {
+            vertical: true,
+            at,
+            last,
+            page,
+        };
+        let old = bar(123_456, 249_999, 739);
+        assert_eq!(old.position_in(&bar(0, 249_999, 739)), 123_456);
+        assert_eq!(
+            old.position_in(&bar(0, 124_999, 739)),
+            61_728,
+            "항목이 절반"
+        );
+        assert_eq!(
+            bar(900, 999, 100).position_in(&bar(0, 999, 400)),
+            600,
+            "창이 커짐"
+        );
+        assert!(!bar(0, 1054, 1055).scrolls());
+        assert!(!bar(0, 0, 0).scrolls());
+        assert_eq!(old.position_in(&bar(0, 0, 0)), 0);
     }
 }

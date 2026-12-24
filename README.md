@@ -25,6 +25,24 @@ Windows 11 용 파일 탐색기 (Rust, Win32 · COM 공개 API 만 사용). 설�
 
 MIT (`LICENSE`)
 
+## v1.0.2 · 탭 전환과 깜빡임
+
+- 다른 탭에 다녀와도 스크롤 위치와 선택이 그대로입니다. 최근 폴더 보기 12개를 살려 두고, 오래된 보기는 스크롤과 선택을 기억했다가 되살립니다.
+- 폴더가 열리는 중에 탭을 바꿔도 원래 탭에서 열립니다. 전에는 지금 보는 탭에서 열렸습니다.
+- 새 탭을 열거나 Ctrl+Tab을 누르고 있을 때 목록이 비어 보이지 않습니다. 탭 줄과 단추도 깜빡이지 않게 그립니다.
+- 탭을 옮기거나 마우스를 올릴 때 짧게 움직입니다. Windows에서 애니메이션 효과를 끄면 바로 표시됩니다.
+- 설정 파일 형식은 1.0.1과 같습니다.
+
+| 항목 (release, 중앙값) | 1.0.1 | 1.0.2 |
+| --- | ---: | ---: |
+| 1만 항목 폴더 탭 전환 → 첫 항목 | 50.0 ms | 18.0 ms |
+| 탭 전환 중 UI 단일 작업 최대 | 31.0 ms | 32.5 ms |
+| 탭 전환 직후 첫 그리기, 회차 최대 | 1.0 ms | 30.9 ms |
+| 시작 → 첫 화면 | 139 ms | 144 ms |
+| 메모리 (탭 측정) | 10.8 MB | 12.9 MB |
+
+- 분할 전환 · 경계 끌기 · 폴더 이동 · 칼럼 보기는 이번 버전에서 다시 재지 않았습니다.
+
 ## v1.0.1 · 분할 보기 성능
 
 - 분할 경계를 끌거나 레이아웃을 바꿀 때 활성 패널만 즉시 다시 배치하고, 나머지 패널은 잠시 뒤 마지막 크기로 한 번만 맞춥니다.
@@ -138,7 +156,7 @@ cargo run -p winder-app -- C:\Windows     # debug 빌드로 실행
 | `--hotkey-off` | 모두 | 창 없이 실행 단축키를 끄고 종료 (아래 "실행 단축키") |
 | `--measure-startup` | 모두 | 시작 시간 · 메모리 1회 측정 → CSV 1줄 기록 후 창을 닫음 (아래 "시작 시간 측정") |
 | `--measure-folder <경로>` | 모두 | 폴더 측정 1회: 첫 폴더 표시 뒤 `<경로>` 로 시나리오 실행 → CSV 1줄 기록 후 창을 닫음 (아래 "폴더 측정"). `--measure-startup` 과 함께 주면 이쪽만 실행 |
-| `--measure-scenario <이름>` | 모두 | `--measure-folder` 의 시나리오: `navigate` (기본) · `idle` · `filter` · `complete` · `zip`, U4 `column*`, U5 `split` · `split-drag` · `split-idle` · `split-fault`. 모르는 이름이면 경고 로그 후 측정 없이 보통 창 (`--measure-folder` 의 경로는 시작 폴더로 쓰지 않음) |
+| `--measure-scenario <이름>` | 모두 | `--measure-folder` 의 시나리오: `navigate` (기본) · `idle` · `filter` · `complete` · `zip`, U4 `column*`, U5 `split` · `split-drag` · `split-idle` · `split-fault`, 탭 `tabs` · `tabs-idle`. 모르는 이름이면 경고 로그 후 측정 없이 보통 창 (`--measure-folder` 의 경로는 시작 폴더로 쓰지 않음) |
 | `--measure-ops <이름>` | 모두 | 파일 조작 측정 1회: `clipboard` · `longcopy` · `concurrent` · `drag` · `closewait` 실행 → CSV 1줄 기록 후 스스로 종료 (아래 "파일 조작 측정"). `--measure-folder` · `--measure-startup` 보다 우선 |
 | `--measure-src <폴더>` | 모두 | `--measure-ops` 필수: 조작할 항목이 든 폴더 (zip 도 폴더로 취급, 앱이 열고 모두 선택) |
 | `--measure-dst <폴더>` | 모두 | `--measure-ops` 의 붙여넣기 · 드롭 대상 폴더 (`clipboard` 밖 시나리오는 필수) |
@@ -500,6 +518,20 @@ pwsh -NoProfile -File tools/measure-folder.ps1 -Scenario split-fault -Runs 5
 | `split-drag` | 4분할 → 경계 끌기 60번 (16 ms 간격) | `ui_max_ms` ≤ 50 |
 | `split-idle` | 4분할 (pane 마다 1천 파일 자세히 보기) → 유휴 | `idle_pws_mb` ≤ 150 (NFR-04) |
 | `split-fault` | debug exe (`-FaultExe`, 기본 `target\debug\winder.exe`): pane 4 칼럼뷰 열 다시 읽기를 멈춘 채 다른 pane 조작 | `ui_max_ms` ≤ 50 (NFR-06 pane 격리, debug 값) |
+
+## 탭 측정
+
+같은 `tools/measure-folder.ps1` 의 탭 시나리오 2개:
+
+```powershell
+pwsh -NoProfile -File tools/measure-folder.ps1 -Scenario tabs -Runs 10
+pwsh -NoProfile -File tools/measure-folder.ps1 -Scenario tabs-idle -IdleSeconds 60
+```
+
+| 시나리오 | 앱이 하는 일 | 판정 (release) |
+| --- | --- | --- |
+| `tabs` | 1만 항목 폴더에서 새 탭 → 상위 폴더 → 두 탭 오가기 10번 (0.5 초 간격) | `pane_first_item_ms` 중앙값 ≤ 100, `ui_max_ms` ≤ 50 |
+| `tabs-idle` | 1천 항목 폴더 탭 8개 → 유휴 | `idle_pws_mb` ≤ 100 (NFR-04) |
 
 ## 파일 조작 측정 (U3)
 

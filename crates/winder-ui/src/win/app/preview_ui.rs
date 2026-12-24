@@ -585,6 +585,7 @@ pub(crate) fn panel_message(
 ) -> Option<LRESULT> {
     let _ = lparam;
     match msg {
+        WM_ERASEBKGND if crate::win::erase_deferred(hwnd) => Some(LRESULT(1)),
         WM_ERASEBKGND => {
             fill(
                 HDC(wparam.0 as *mut _),
@@ -699,6 +700,7 @@ pub(crate) fn divider_message(
 ) -> Option<LRESULT> {
     let _ = (wparam, lparam);
     match msg {
+        WM_ERASEBKGND if crate::win::erase_deferred(hwnd) => Some(LRESULT(1)),
         WM_ERASEBKGND => {
             fill(
                 HDC(wparam.0 as *mut _),

@@ -12,6 +12,7 @@ pub(crate) mod details;
 pub(crate) mod explorer;
 pub(crate) mod icon_button;
 pub(crate) mod icons;
+pub(crate) mod motion;
 pub(crate) mod nav_buttons;
 // U4 (계획 Step C12): 미리보기 처리기 자리 (LC-39 화면 쪽, 트랙 UP). UC ↔ UP 경계 = 이 모듈의 공개 함수.
 pub(crate) mod preview_host;
@@ -621,14 +622,91 @@ pub(crate) struct Painter {
     hwnd: HWND,
     paint: PAINTSTRUCT,
     hdc: HDC,
+    /// 먼저 없어져야 (= 화면으로 옮겨져야) `EndPaint` 를 부를 수 있다.
+    buffer: Option<PaintBuffer>,
+}
+
+thread_local! {
+    /// [`Painter::begin`] 의 `BeginPaint` 안에서 배경 지우기 메시지를 받는 창.
+    static BEGINNING: std::cell::Cell<HWND> = const { std::cell::Cell::new(HWND(std::ptr::null_mut())) };
+}
+
+/// `WM_ERASEBKGND` 가 우리 [`Painter::begin`] 때문에 온 것인지: 곧 버퍼에 배경부터 모두 그리므로 화면을 먼저
+/// 지우면 깜빡인다. 단추가 부모 바탕을 빌릴 때 보내는 것 (다른 DC) 은 아니다.
+pub(crate) fn erase_deferred(hwnd: HWND) -> bool {
+    BEGINNING.with(std::cell::Cell::get) == hwnd
 }
 
 impl Painter {
+    /// 메모리에 다 그린 뒤 한 번에 화면으로 옮긴다 (배경만 칠해진 중간 모습이 보이지 않음). 창 전체를 그리는
+    /// `WM_PAINT` 에 쓴다.
     pub(crate) fn begin(hwnd: HWND) -> Self {
+        let previous = BEGINNING.with(|b| b.replace(hwnd));
+        let mut painter = Self::direct(hwnd);
+        BEGINNING.with(|b| b.set(previous));
+        let area = painter.paint.rcPaint;
+        painter.buffer = PaintBuffer::new(painter.hdc, area);
+        painter
+    }
+
+    /// 화면에 바로 그린다: 스왑 체인이 그리는 창, 일부만 덧그리는 창.
+    pub(crate) fn direct(hwnd: HWND) -> Self {
         let mut paint = PAINTSTRUCT::default();
         // SAFETY: WM_PAINT 처리 중인 우리 창, 구조체는 이 값이 보관해 EndPaint 에 넘긴다.
         let hdc = unsafe { BeginPaint(hwnd, &mut paint) };
-        Self { hwnd, paint, hdc }
+        Self {
+            hwnd,
+            paint,
+            hdc,
+            buffer: None,
+        }
+    }
+
+    pub(crate) fn hdc(&self) -> HDC {
+        self.buffer.as_ref().map_or(self.hdc, |b| b.hdc)
+    }
+}
+
+impl Drop for Painter {
+    fn drop(&mut self) {
+        self.buffer = None;
+        // SAFETY: BeginPaint 와 짝을 맞춘다.
+        let _ = unsafe { EndPaint(self.hwnd, &self.paint) };
+    }
+}
+
+/// 대상 DC 의 한 구역을 대신하는 메모리 DC (같은 좌표). 없어질 때 그 구역을 한 번에 옮긴다.
+pub(crate) struct PaintBuffer {
+    handle: isize,
+    hdc: HDC,
+}
+
+impl PaintBuffer {
+    /// 만들지 못하면 (빈 구역 · 자원 부족) `None` = 대상에 바로 그리면 된다. 내용은 비어 있으므로 부르는 쪽이 구역
+    /// 전체를 배경부터 칠한다 (화면에서 복사해 오면 시작 첫 그리기가 40 ms 쯤 느려진다, 실측).
+    pub(crate) fn new(target: HDC, area: RECT) -> Option<Self> {
+        use windows::Win32::UI::Controls::{
+            BPBF_COMPATIBLEBITMAP, BeginBufferedPaint, BufferedPaintInit,
+        };
+        thread_local! {
+            // 이 스레드의 버퍼를 다시 쓰게 한다 (그릴 때마다 비트맵을 만들지 않음).
+            static READY: bool = {
+                // SAFETY: 스레드마다 1번. 스레드가 끝날 때까지 쓴다.
+                unsafe { BufferedPaintInit() }.is_ok()
+            };
+        }
+        let (width, height) = (area.right - area.left, area.bottom - area.top);
+        if target.is_invalid() || width <= 0 || height <= 0 || !READY.with(|r| *r) {
+            return None;
+        }
+        let mut hdc = HDC::default();
+        // SAFETY: 그리는 중인 DC 와 지역 사각형, out 은 지역 변수.
+        let handle =
+            unsafe { BeginBufferedPaint(target, &area, BPBF_COMPATIBLEBITMAP, None, &mut hdc) };
+        if handle == 0 || hdc.is_invalid() {
+            return None;
+        }
+        Some(Self { handle, hdc })
     }
 
     pub(crate) fn hdc(&self) -> HDC {
@@ -636,10 +714,10 @@ impl Painter {
     }
 }
 
-impl Drop for Painter {
+impl Drop for PaintBuffer {
     fn drop(&mut self) {
-        // SAFETY: BeginPaint 와 짝을 맞춘다.
-        let _ = unsafe { EndPaint(self.hwnd, &self.paint) };
+        // SAFETY: BeginBufferedPaint 와 짝을 맞춘다 (대상으로 옮기고 버퍼를 돌려준다).
+        let _ = unsafe { windows::Win32::UI::Controls::EndBufferedPaint(self.handle, true) };
     }
 }
 

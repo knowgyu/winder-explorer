@@ -142,6 +142,7 @@ pub(crate) extern "system" fn banner_proc(
 
 fn handle(inner: &Inner, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        WM_ERASEBKGND if super::erase_deferred(hwnd) => LRESULT(1),
         WM_ERASEBKGND => {
             fill(
                 HDC(wparam.0 as *mut _),
@@ -179,6 +180,7 @@ fn paint(inner: &Inner, hwnd: HWND) {
     let close = scale(CLOSE_WIDTH_DIP, dpi);
     let line = scale(1, dpi).max(1);
     let rows = inner.banner_texts();
+    fill(painter.hdc(), client, palette.banner_background);
     inner.with_font(|font| {
         for (index, row_text) in rows.iter().enumerate() {
             let top = client.top + row_height * index as i32;

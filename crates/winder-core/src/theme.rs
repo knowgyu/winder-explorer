@@ -44,6 +44,17 @@ impl Rgb {
         }
     }
 
+    /// `other` 쪽으로 `t` (0 ~ 1) 만큼 섞은 색 (마우스 올림 번짐).
+    pub fn mix(self, other: Self, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        let part = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
+        Self {
+            r: part(self.r, other.r),
+            g: part(self.g, other.g),
+            b: part(self.b, other.b),
+        }
+    }
+
     /// 상대 밝기 근사 (0.0 ~ 1.0, Rec.709 가중치, 감마 보정 없음).
     pub fn luminance(self) -> f32 {
         (0.2126 * f32::from(self.r) + 0.7152 * f32::from(self.g) + 0.0722 * f32::from(self.b))

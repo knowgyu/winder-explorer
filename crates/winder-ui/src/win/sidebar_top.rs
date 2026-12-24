@@ -8,6 +8,7 @@
 //! - 경로 · 이름은 화면 계층이 넘긴다 (알려진 폴더 = 작업 스레드가 읽은 목록, `jump_ui`)
 
 use std::cell::RefCell;
+use std::time::Instant;
 
 use winder_core::jump::same_path;
 use winder_core::strings::{StrKey, text};
@@ -18,12 +19,13 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, MF_STRING, TPM_RETURNCMD,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, KillTimer, MF_STRING, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, TrackPopupMenu, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
-    WM_RBUTTONUP,
+    WM_RBUTTONUP, WM_TIMER,
 };
 use windows::core::HSTRING;
 
+use super::motion::{self, Fades};
 use super::{GdiFont, Painter, SolidBrush, default_proc, fill, text as draw_text};
 use crate::geometry::{Rect, scale};
 
@@ -41,6 +43,9 @@ const PIN: char = '\u{E718}';
 const UNPIN: char = '\u{E77A}';
 /// 핀 칸 너비 (DIP).
 const PIN_DIP: i32 = 28;
+
+/// 번짐 타이머 번호.
+const TIMER_FADE: usize = 1;
 
 /// 줄 1개.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +73,8 @@ struct State {
     rows: Vec<Row>,
     current: Option<String>,
     hover: Option<usize>,
+    /// 줄별 마우스 올림 번짐.
+    fades: Fades<usize>,
     /// 마우스가 고정 줄의 핀 칸 위.
     hover_pin: bool,
     tracking: bool,
@@ -132,6 +139,7 @@ pub(crate) fn update(
         s.dpi = dpi;
         if resized {
             s.hover = None;
+            s.fades.clear();
         }
         (changed, resized)
     });
@@ -191,7 +199,23 @@ fn round_fill(
     }
 }
 
+/// 올림이 바뀐 뒤: 번짐을 시작하고 다시 그린다.
+fn hover_changed(hwnd: HWND) {
+    let animate = motion::enabled();
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let on = s.hover;
+        s.fades.set(on.as_slice(), Instant::now(), animate);
+    });
+    if animate {
+        motion::start_timer(hwnd, TIMER_FADE);
+    }
+    // SAFETY: 우리 창 다시 그림.
+    let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+}
+
 fn paint(hwnd: HWND) {
+    let now = Instant::now();
     let painter = Painter::begin(hwnd);
     let hdc = painter.hdc();
     STATE.with(|s| {
@@ -223,8 +247,12 @@ fn paint(hwnd: HWND) {
                     ),
                     palette.accent,
                 );
-            } else if s.hover == Some(n) {
-                round_fill(hdc, line, scale(8, s.dpi), palette.surface);
+            } else {
+                let heat = s.fades.value(n, now);
+                if heat > 0.0 {
+                    let color = palette.background.mix(palette.surface, heat);
+                    round_fill(hdc, line, scale(8, s.dpi), color);
+                }
             }
             let icon_left = line.left + scale(12, s.dpi);
             let icon_w = scale(20, s.dpi);
@@ -359,8 +387,18 @@ pub(crate) unsafe extern "system" fn proc(
                 let _ = unsafe { TrackMouseEvent(&mut event) };
             }
             if changed {
-                // SAFETY: 우리 창 다시 그림.
-                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+                hover_changed(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TIMER_FADE => {
+            let moving = STATE.with(|s| s.borrow_mut().fades.tick(Instant::now()));
+            // SAFETY: 우리 창과 우리가 켠 타이머.
+            unsafe {
+                if !moving {
+                    let _ = KillTimer(Some(hwnd), TIMER_FADE);
+                }
+                let _ = InvalidateRect(Some(hwnd), None, false);
             }
             LRESULT(0)
         }
@@ -371,8 +409,7 @@ pub(crate) unsafe extern "system" fn proc(
                 s.hover_pin = false;
                 s.tracking = false;
             });
-            // SAFETY: 우리 창 다시 그림.
-            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            hover_changed(hwnd);
             LRESULT(0)
         }
         WM_LBUTTONUP => {

@@ -64,4 +64,8 @@ git push origin v0.1.0
 
 - 분할 보기 성능 수정 릴리스 (개발 커밋 0d3b33a + 버전 변경)
 - `tools/check.ps1` 통과 (자동 시험 778개 통과, 수동 7개 제외), `cargo build --workspace --release --locked` 성공
-- 개발 저장소 (private) main · `v1.0.1` push, `tools/publish-public.ps1 -Tag v1.0.1` 로 공개 저장소 push, 두 저장소 모두 Release 워크플로 → 해시 확인 → 게시
+- 개발 저장소 (private) main 4a6931c · 태그 `v1.0.1` push. 이 저장소의 CI · Release 워크플로는 GitHub 계정 결제 문제로 작업이 시작되지 않음 (50831814451, 50831814953)
+- `tools/publish-public.ps1 -Tag v1.0.1` → 공개 커밋 7a9a330 · 태그 v1.0.1, Release 워크플로 50831921301 · CI 50831920329 성공
+- 받은 설치 파일 · portable SHA-256 이 `.sha256` · `winder-update.txt` (version=1.0.1) 와 일치, 파일 버전 1.0.1, 별도 설정 폴더 (`--config-dir`) 로 portable 실행 · 정상 종료 (0) 확인 → 게시 2026-12-21T15:20:09Z (Latest)
+- `releases/latest` → v1.0.1, `releases/latest/download/winder-update.txt` 가 받은 목록과 같음 (자동 업데이트 대상 1.0.1)
+- 개발 저장소 릴리스 `v1.0.1` 은 워크플로 대신 공개 릴리스에서 확인한 같은 파일 5개를 올려 게시 (해시 동일 확인)

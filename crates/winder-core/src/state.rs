@@ -36,7 +36,7 @@ mod side;
 mod split;
 mod tabs;
 
-pub use tabs::{TAB_LIMIT, TabSnapshot, Tabs};
+pub use tabs::{TAB_LIMIT, TabKey, TabSnapshot, Tabs};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem;
@@ -1125,6 +1125,8 @@ pub enum Command {
     CloseTab(Option<usize>),
     /// 탭 고르기 (`usize::MAX` = 마지막 탭).
     SelectTab(usize),
+    /// 숨은 탭의 pane 이동이 끝남 (새 위치 이름, 제목 표시용).
+    HiddenArrived(tabs::TabKey, PaneId, String),
     /// 다음 · 이전 탭 (Ctrl+Tab · Ctrl+Shift+Tab).
     CycleTab {
         /// 이전 방향.
@@ -1231,6 +1233,18 @@ pub enum Effect {
     ShowPane(PaneId),
     /// pane 숨기기 (셸 보기 · 칼럼뷰 자원 해제, 상태는 남김, BR-S-09).
     ParkPane(PaneId),
+    /// 지금 탭을 떠남: 화면 계층이 보이던 셸 보기를 탭 이름표로 보관한다 (스크롤 · 선택 유지). `drop` 의 pane 은
+    /// 보관하지 않고 해제 (검색 준비 중인 이동 · 이동식 드라이브).
+    LeaveTab {
+        /// 떠나는 탭.
+        tab: TabKey,
+        /// 보관하지 않을 pane.
+        drop: Vec<PaneId>,
+    },
+    /// 탭으로 들어감: 이어지는 `ShowPane` 은 이 탭의 보관한 보기를 먼저 쓴다.
+    EnterTab(TabKey),
+    /// 탭을 닫음: 보관한 셸 보기 해제 (다시 열 때 쓸 스크롤 · 선택 기록은 남김).
+    DropTab(TabKey),
     /// 그 pane 내용에 키보드 포커스 (BR-S-14).
     FocusPane(PaneId),
     /// pane 사각형 · 경계 다시 배치 (레이아웃 · 비율 변경).
@@ -1558,6 +1572,7 @@ pub fn reduce(state: &mut WindowState, command: Command) -> Vec<Effect> {
                 close_requested(state, &mut fx);
             }
         }
+        Command::HiddenArrived(tab, pane, name) => tabs::hidden_arrived(state, tab, pane, name),
         Command::SelectTab(index) => tabs::select(state, index, &mut fx),
         Command::CycleTab { reverse } => tabs::cycle(state, reverse, &mut fx),
         Command::OpenSettings => fx.push(Effect::ShowSettings),
@@ -2506,6 +2521,17 @@ fn filter_set_ready(state: &mut WindowState, pane: PaneId, set: FilterSet, fx: &
     let text = set.text.clone();
     p.filter.set = Some(set);
     fx.push(Effect::ApplyFilter(pane, text));
+}
+
+/// 탭으로 돌아온 pane: 통과 집합을 기다리다 떠난 필터를 다시 계산한다 (떠날 때 그 작업은 취소됨).
+fn resume_filter(state: &mut WindowState, index: usize, fx: &mut Vec<Effect>) {
+    let p = &state.panes[index];
+    if p.filter.text.is_empty() || p.filter.set.is_some() || p.column.is_some() {
+        return;
+    }
+    let (pane, location, text) = (p.id, p.location.clone(), p.filter.text.clone());
+    let kind = TaskKind::FilterNames { location, text };
+    submit(state, TaskKey::Filter(pane), kind, fx);
 }
 
 /// 사라진 위치 (business-logic-model 13절, BR-N-48): 안내 + 존재하는 가장 가까운 상위 찾기.

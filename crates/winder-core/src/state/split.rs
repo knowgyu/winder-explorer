@@ -45,14 +45,26 @@ pub(super) fn set_layout(state: &mut WindowState, kind: LayoutKind, fx: &mut Vec
 
 /// 숨김 (BR-S-09): 작업 취소 · 이동 대기 정리 · 칼럼뷰 열거 중지, 상태 (위치 · 기록 · 보기 · 필터 · 열 경로) 는 남김.
 pub(super) fn park(state: &mut WindowState, index: usize, fx: &mut Vec<Effect>) {
-    cancel_pane_task(state, index, fx);
-    columns::stop(state, index, fx);
+    hide(state, index, fx);
     let p = &mut state.panes[index];
-    p.residency = Residency::Parked;
     p.nav.pending = None;
     p.nav.pending_started = false;
     p.nav.navigating = false;
     fx.push(Effect::ParkPane(p.id));
+}
+
+/// 숨김 상태로만 바꾼다. 진행 중인 기본 보기 이동 표시는 그대로 둔다 (탭 전환: 보관한 보기에서 이동이 이어지고,
+/// 돌아왔을 때 도착을 같은 기록 방식으로 처리).
+pub(super) fn hide(state: &mut WindowState, index: usize, fx: &mut Vec<Effect>) {
+    cancel_pane_task(state, index, fx);
+    // 결과가 같은 번호의 다른 탭 pane 에 닿지 않게.
+    super::cancel(
+        state,
+        crate::task::TaskKey::Filter(state.panes[index].id),
+        fx,
+    );
+    columns::stop(state, index, fx);
+    state.panes[index].residency = Residency::Parked;
 }
 
 /// 다시 보임 (BR-S-10): 화면 계층이 보존 위치 · 보기로 다시 만들고, 칼럼뷰는 열을 모두 다시 열거.

@@ -150,8 +150,10 @@ pub(crate) mod split_ui;
 pub(crate) mod session_ui;
 // U9 사이드바 (FR-36 ~ 39): 너비 끌기 · 숨기기 · 고정.
 mod caption;
+pub(crate) mod cover;
 pub(crate) mod jump_ui;
 pub(crate) mod sidebar_ui;
+pub(crate) mod tab_cache;
 pub(crate) mod tabs_ui;
 use super::preview_host::{self, PreviewHost};
 use crate::ids::{
@@ -559,6 +561,8 @@ pub(crate) struct Inner {
     preview_ui: RefCell<preview_ui::PreviewUi>,
     /// U5 분할 화면 상태 (`app/split_ui.rs`).
     split_ui: RefCell<split_ui::SplitUi>,
+    /// 숨은 탭의 셸 보기.
+    tab_cache: RefCell<tab_cache::TabCache>,
     /// U4 미리보기 처리기 자리 (트랙 UP, `win/preview_host.rs`, UC 는 그 모듈의 공개 함수로만).
     pub(crate) preview_host: RefCell<PreviewHost>,
     /// U4 셸 실행기 (그래픽 장치 준비 함수 넣기 · 빼기, 아래 "U4" 절).
@@ -828,6 +832,7 @@ fn create_inner(config: MainWindowConfig) -> AppResult<Rc<Inner>> {
         column_ui: RefCell::default(),
         preview_ui: RefCell::default(),
         split_ui: RefCell::default(),
+        tab_cache: RefCell::default(),
         preview_host: RefCell::default(),
         shell_tasks,
         u4: RefCell::default(),
@@ -1735,6 +1740,9 @@ fn on_timer(inner: &Inner, id: usize) {
         // U3 (O12): 닫는 중 시간 확인 (LC-26) · 모달 루프 안에서 창 프로시저로 온 조작 측정 타이머 (LC-33).
         id if is_close_check_timer(id) => on_close_check_timer(inner, id),
         TIMER_OPS_MEASURE => ops_measure::after_message(inner),
+        crate::ids::TIMER_SPLIT_JOB => split_ui::on_deferred(inner),
+        crate::ids::TIMER_COVER => cover::on_timer(inner),
+        crate::ids::TIMER_SCROLL_BACK => split_ui::on_scroll_back(inner),
         crate::ids::TIMER_SESSION | crate::ids::TIMER_SESSION_DUE => session_ui::tick(inner),
         // U4 (C12): 미리보기 머묾 · 시간 감시 (LC-40 · 44), 열 감시 다시 열거 (LC-36, UC).
         id if is_u4_timer(id) => on_u4_timer(inner, id),
@@ -1795,6 +1803,8 @@ fn on_dpi_changed(inner: &Inner, dpi: u32, lparam: LPARAM) {
         )
     };
     layout(inner);
+    // 숨은 보기는 옛 배율로 그려져 있다: 돌아올 때 다시 만든다.
+    tab_cache::trim(inner, 0);
     dispatch(inner, Command::DpiChanged(dpi));
     redraw_all(inner);
 }
@@ -1841,6 +1851,7 @@ fn refresh_theme(inner: &Inner, fonts: bool) {
     }
     dispatch(inner, Command::ThemeChanged(info));
     if changed || fonts {
+        tab_cache::trim(inner, 0);
         redraw_all(inner);
     }
 }
@@ -2025,7 +2036,9 @@ fn handle_event(inner: &Inner, event: UiEvent) {
         UiEvent::Browser(pane, serial, event) => match browser_role(inner, pane, serial) {
             BrowserRole::Current => on_browser_event(inner, pane, event),
             BrowserRole::Retired => on_retired_browser_event(inner, pane, serial, &event),
-            BrowserRole::Gone => {}
+            BrowserRole::Gone => {
+                tab_cache::on_event(inner, pane, serial, &event);
+            }
         },
         UiEvent::TreeSelection { user } => on_tree_selection(inner, user),
         UiEvent::JumpData(data) => {
@@ -2410,6 +2423,9 @@ fn execute(inner: &Inner, effect: Effect, resizing: bool) {
         // U5 분할 (계획 Step S8 · S9): pane 대기열 · 배치 = `split_ui`.
         Effect::ShowPane(pane) => split_ui::show_pane(inner, pane),
         Effect::ParkPane(pane) => split_ui::park_pane(inner, pane),
+        Effect::LeaveTab { tab, drop } => tab_cache::leave(inner, tab, &drop),
+        Effect::EnterTab(tab) => tab_cache::enter(inner, tab),
+        Effect::DropTab(tab) => tab_cache::drop_tab(inner, tab),
         Effect::FocusPane(pane) => split_ui::focus_pane(inner, pane),
         Effect::Relayout => split_ui::relayout(inner, resizing),
         // U6 설정 · 세션 (LC-59 ~ 61).
@@ -2983,6 +2999,9 @@ fn teardown(inner: &Inner) {
             browser.destroy();
         }
     }
+    for browser in tab_cache::teardown(inner) {
+        browser.destroy();
+    }
     let tree = inner.tree.borrow_mut().take();
     if let Some(tree) = tree {
         tree.destroy();
@@ -3127,6 +3146,7 @@ fn on_enum_done(inner: &Inner, pane: PaneId, at: Instant) {
     folder_measure::point_at(FolderPoint::EnumDone, at);
     if let Some(browser) = inner.browser(pane) {
         browser.enum_done();
+        split_ui::watch_scroll(inner);
     }
     let mut wiring = inner.wiring.borrow_mut();
     match wiring.enum_done.iter_mut().find(|(p, _, _)| *p == pane) {
@@ -3513,6 +3533,9 @@ fn render_input(inner: &Inner) {
     }
 }
 
+/// 필터 없을 때의 항목 수를 기억하는 폴더 수.
+const TOTALS_LIMIT: usize = 64;
+
 /// 상태 표시줄 첫 칸 (BR-N-61): 검색 결과 수, 필터 중 "필터: n개 표시 (전체 m개)", 그 밖 "n개 항목". 전체 수 =
 /// 같은 위치에서 필터 없을 때 본 항목 수 (모르면 항목 수만).
 fn explorer_items_text(
@@ -3541,8 +3564,14 @@ fn explorer_items_text(
             return text_with(StrKey::StatusFiltered, &[&count_text, &total.to_string()]);
         }
     } else {
-        input.totals.retain(|(p, _, _)| *p != pane);
+        // 탭마다 다른 폴더의 수를 함께 기억한다 (필터를 건 탭으로 돌아왔을 때).
+        input
+            .totals
+            .retain(|(p, at, _)| !(*p == pane && at.same_place(location)));
         input.totals.push((pane, location.clone(), count));
+        if input.totals.len() > TOTALS_LIMIT {
+            input.totals.remove(0);
+        }
     }
     text_with(StrKey::StatusItems, &[&count_text])
 }
@@ -4150,6 +4179,7 @@ fn read_display_options_now(inner: &Inner) {
         show_protected_os: read.show_protected_os,
     };
     if inner.state.borrow().display != options {
+        tab_cache::mark_stale(inner);
         dispatch(inner, Command::DisplayOptionsChanged(options));
     }
 }
@@ -4241,19 +4271,28 @@ fn apply_location_changes(inner: &Inner) {
             .and_then(|pidl| pidl.parsing_name())
             .is_ok_and(|name| is_recycle_bin_path(&name))
     };
-    for (pane, location) in panes {
+    let judge = |location: &ItemId| {
         let mut outcome = None;
         for event in &events {
-            match location_change(&location, event, in_recycle_bin) {
-                Some(LocationChange::Vanished) => {
-                    outcome = Some(LocationChange::Vanished);
-                    break;
-                }
+            match location_change(location, event, in_recycle_bin) {
+                Some(LocationChange::Vanished) => return Some(LocationChange::Vanished),
                 Some(renamed) => outcome = Some(renamed),
                 None => {}
             }
         }
-        match outcome {
+        outcome
+    };
+    // 숨은 탭: 돌아왔을 때 처리하게 적어만 둔다.
+    for (tab, pane, location) in tab_cache::hidden_locations(inner) {
+        let change = match judge(&location) {
+            Some(LocationChange::Vanished) => tab_cache::Change::Vanished,
+            Some(LocationChange::Renamed(id)) => tab_cache::Change::Renamed(id),
+            None => continue,
+        };
+        tab_cache::note_change(inner, tab, pane, change);
+    }
+    for (pane, location) in panes {
+        match judge(&location) {
             Some(LocationChange::Vanished) => {
                 log_info!("위치 감시: pane {} 위치가 사라졌을 수 있음 (LC-19)", pane.0);
                 dispatch(inner, Command::LocationVanished(pane));
@@ -4273,22 +4312,34 @@ fn apply_location_changes(inner: &Inner) {
 
 /// 제거된 볼륨 문자 위의 pane (위치 표시의 편집 문자열 드라이브 문자) → `LocationVanished`.
 fn check_removed_drives(inner: &Inner, removed: u32) {
-    let affected: Vec<PaneId> = {
+    let on_removed = |p: &&winder_core::state::PaneModel| {
+        p.address
+            .description_for(&p.location)
+            .and_then(|d| drive_letter(&d.edit_text))
+            .map(|letter| u32::from(letter.to_ascii_uppercase()))
+            .and_then(|code| code.checked_sub(u32::from('A')))
+            .is_some_and(|bit| bit < 26 && removed & (1 << bit) != 0)
+    };
+    let (affected, hidden) = {
         let state = inner.state.borrow();
-        state
+        let affected: Vec<PaneId> = state
             .panes
             .iter()
-            .filter(|p| {
-                p.address
-                    .description_for(&p.location)
-                    .and_then(|d| drive_letter(&d.edit_text))
-                    .map(|letter| u32::from(letter.to_ascii_uppercase()))
-                    .and_then(|code| code.checked_sub(u32::from('A')))
-                    .is_some_and(|bit| bit < 26 && removed & (1 << bit) != 0)
-            })
+            .filter(on_removed)
             .map(|p| p.id)
-            .collect()
+            .collect();
+        let hidden: Vec<_> = state
+            .tabs
+            .slots
+            .iter()
+            .flatten()
+            .flat_map(|t| t.panes.iter().filter(on_removed).map(|p| (t.key, p.id)))
+            .collect();
+        (affected, hidden)
     };
+    for (tab, pane) in hidden {
+        tab_cache::note_change(inner, tab, pane, tab_cache::Change::Vanished);
+    }
     for pane in affected {
         dispatch(inner, Command::LocationVanished(pane));
     }

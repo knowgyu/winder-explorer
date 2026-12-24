@@ -3,11 +3,13 @@
 //!
 //! - 활성 탭의 상태 = `WindowState` 의 `panes` · `active` · `layout` 그대로 (기존 명령 · 효과는 바뀌지 않음)
 //! - 숨은 탭 = [`TabSnapshot`] (pane 은 모두 숨김 `Parked`: 셸 보기 · 작업 · 감시 없음, 메모리 = 상태 값만)
-//! - 전환 = 지금 탭의 보이는 pane 을 숨김 (U5 park) → 상태 교체 → 새 탭의 보이는 pane 을 다시 보임 (U5 revive,
-//!   화면 계층이 보존 위치로 셸 보기를 다시 만든다)
+//! - 전환 = 지금 탭의 보이는 pane 을 숨김 → 상태 교체 → 새 탭의 보이는 pane 을 다시 보임 (U5 revive). 화면 계층은
+//!   [`Effect::LeaveTab`] 때 셸 보기를 [`TabKey`] 로 보관했다가 [`Effect::EnterTab`] 뒤 그대로 다시 쓰고, 보관한
+//!   것이 없으면 보존 위치로 다시 만든다
 //! - 탭 상한 [`TAB_LIMIT`], 마지막 탭 닫기 = 창 닫기 (호출 측이 `CloseRequested` 로 처리)
 
-use super::{Effect, PaneId, PaneModel, Residency, WindowState, split};
+use super::{Effect, PaneId, PaneModel, Residency, SearchState, WindowState, split};
+use crate::address::{DriveKind, drive_letter};
 use crate::layout::LayoutModel;
 use crate::strings::{StrKey, text};
 use crate::task::Location;
@@ -15,15 +17,23 @@ use crate::task::Location;
 /// 탭 상한 (FR-49).
 pub const TAB_LIMIT: usize = 20;
 
+/// 탭 이름표 (순서를 바꾸거나 닫았다 다시 열어도 같음, 창 안에서 다시 쓰지 않음).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, PartialOrd, Ord)]
+pub struct TabKey(pub u64);
+
 /// 숨은 탭 1개.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TabSnapshot {
+    /// 이름표.
+    pub key: TabKey,
     /// pane (모두 숨김).
     pub panes: Vec<PaneModel>,
     /// 활성 pane.
     pub active: PaneId,
     /// 레이아웃.
     pub layout: LayoutModel,
+    /// 숨은 동안 도착한 위치의 이름 (제목 표시용, 위치 · 기록은 돌아왔을 때 바꾼다).
+    pub arrived: Vec<(PaneId, String)>,
 }
 
 /// 탭 줄 (활성 탭 자리 = `None`).
@@ -35,6 +45,9 @@ pub struct Tabs {
     pub current: usize,
     pub pinned: usize,
     closed: Vec<(usize, TabSnapshot)>,
+    /// 활성 탭 이름표.
+    pub key: TabKey,
+    last_key: u64,
 }
 
 impl Tabs {
@@ -45,6 +58,19 @@ impl Tabs {
             current: 0,
             ..Self::default()
         }
+    }
+
+    /// 새 이름표.
+    fn new_key(&mut self) -> TabKey {
+        self.last_key += 1;
+        TabKey(self.last_key)
+    }
+
+    /// 열린 탭이거나 다시 열 수 있는 닫은 탭인지 (화면 계층이 남긴 기록 정리).
+    pub fn knows(&self, key: TabKey) -> bool {
+        self.key == key
+            || self.slots.iter().flatten().any(|t| t.key == key)
+            || self.closed.iter().any(|(_, t)| t.key == key)
     }
 
     /// 탭 수.
@@ -90,8 +116,27 @@ impl WindowState {
             .iter()
             .map(|slot| match slot {
                 None => active_title(&self.panes, self.active),
-                Some(tab) => active_title(&tab.panes, tab.active),
+                Some(tab) => tab
+                    .arrived
+                    .iter()
+                    .find(|(pane, _)| *pane == tab.active)
+                    .map_or_else(
+                        || active_title(&tab.panes, tab.active),
+                        |(_, name)| name.clone(),
+                    ),
             })
+            .collect()
+    }
+
+    /// 탭 이름표 (탭 순서).
+    pub fn tab_keys(&self) -> Vec<TabKey> {
+        if self.tabs.slots.is_empty() {
+            return vec![self.tabs.key];
+        }
+        self.tabs
+            .slots
+            .iter()
+            .map(|slot| slot.as_ref().map_or(self.tabs.key, |t| t.key))
             .collect()
     }
 
@@ -101,17 +146,52 @@ impl WindowState {
     }
 }
 
+/// 셸 보기를 보관하면 안 되는 pane: 검색 준비 중 (이동의 뜻을 잃음), 이동식 드라이브 (꺼내기를 막지 않게).
+fn must_drop(state: &WindowState, p: &PaneModel) -> bool {
+    let removable = p
+        .address
+        .description_for(&p.location)
+        .and_then(|d| drive_letter(&d.edit_text))
+        .is_some_and(|letter| state.drives.get(letter) == Some(DriveKind::Removable));
+    removable || matches!(p.search, SearchState::Preparing { .. })
+}
+
 /// 지금 탭의 보이는 pane 을 모두 숨기고 상태를 꺼낸다.
 fn take_current(state: &mut WindowState, fx: &mut Vec<Effect>) -> TabSnapshot {
+    let drop: Vec<PaneId> = state
+        .panes
+        .iter()
+        .filter(|p| p.residency == Residency::Live && must_drop(state, p))
+        .map(|p| p.id)
+        .collect();
     for index in 0..state.panes.len() {
         if state.panes[index].residency == Residency::Live {
-            split::park(state, index, fx);
+            // 준비하던 검색은 그만두므로 그 결과로 가는 이동도 잊는다.
+            if matches!(state.panes[index].search, SearchState::Preparing { .. }) {
+                let nav = &mut state.panes[index].nav;
+                nav.pending = None;
+                nav.pending_started = false;
+                nav.navigating = false;
+            }
+            split::hide(state, index, fx);
         }
     }
+    let key = state.tabs.key;
+    fx.push(Effect::LeaveTab { tab: key, drop });
     TabSnapshot {
+        key,
         panes: std::mem::take(&mut state.panes),
         active: state.active,
         layout: state.layout,
+        arrived: Vec::new(),
+    }
+}
+
+/// 숨은 탭에서 이동이 끝남: 제목만 새 이름으로.
+pub(super) fn hidden_arrived(state: &mut WindowState, key: TabKey, pane: PaneId, name: String) {
+    if let Some(tab) = state.tabs.slots.iter_mut().flatten().find(|t| t.key == key) {
+        tab.arrived.retain(|(p, _)| *p != pane);
+        tab.arrived.push((pane, name));
     }
 }
 
@@ -120,6 +200,8 @@ fn put_current(state: &mut WindowState, tab: TabSnapshot, fx: &mut Vec<Effect>) 
     state.panes = tab.panes;
     state.active = tab.active;
     state.layout = tab.layout;
+    state.tabs.key = tab.key;
+    fx.push(Effect::EnterTab(tab.key));
     let mut order: Vec<usize> = (0..state.panes.len())
         .filter(|&i| state.layout.kind.shows(state.panes[i].id))
         .collect();
@@ -127,6 +209,7 @@ fn put_current(state: &mut WindowState, tab: TabSnapshot, fx: &mut Vec<Effect>) 
     for index in order {
         if state.panes[index].residency == Residency::Parked {
             split::revive(state, index, fx);
+            super::resume_filter(state, index, fx);
         }
     }
     fx.push(Effect::Relayout);
@@ -162,6 +245,8 @@ pub(super) fn new_tab(state: &mut WindowState, fx: &mut Vec<Effect>) {
     let next = (at + 1).max(state.tabs.pinned);
     state.tabs.slots.insert(next, None);
     state.tabs.current = next;
+    state.tabs.key = state.tabs.new_key();
+    fx.push(Effect::EnterTab(state.tabs.key));
     state.panes = vec![model];
     state.active = PaneId(0);
     state.layout = LayoutModel::default();
@@ -229,6 +314,7 @@ pub(super) fn close(state: &mut WindowState, index: Option<usize>, fx: &mut Vec<
     }
     if index != state.tabs.current {
         if let Some(tab) = state.tabs.slots.remove(index) {
+            fx.push(Effect::DropTab(tab.key));
             state.tabs.closed.push((index, tab));
         }
         if index < state.tabs.current {
@@ -238,6 +324,7 @@ pub(super) fn close(state: &mut WindowState, index: Option<usize>, fx: &mut Vec<
     }
     // 지금 탭: 숨기고 버린 뒤 오른쪽 (없으면 왼쪽) 탭으로.
     let closed = take_current(state, fx);
+    fx.push(Effect::DropTab(closed.key));
     state.tabs.closed.push((index, closed));
     state.tabs.slots.remove(index);
     let next = index.min(state.tabs.slots.len() - 1);
@@ -259,10 +346,18 @@ pub(super) fn restore(state: &mut WindowState, source: Option<usize>, fx: &mut V
     let current = take_current(state, fx);
     state.tabs.slots[state.tabs.current] = Some(current);
     let (at, tab) = match source {
-        Some(i) => (
-            i + 1,
-            state.tabs.slots[i].as_ref().expect("parked tab").clone(),
-        ),
+        Some(i) => {
+            let key = state.tabs.new_key();
+            let source = state.tabs.slots[i].as_ref().expect("parked tab").clone();
+            (
+                i + 1,
+                TabSnapshot {
+                    key,
+                    arrived: Vec::new(),
+                    ..source
+                },
+            )
+        }
         None => state.tabs.closed.pop().expect("checked history"),
     };
     let at = at.clamp(state.tabs.pinned, state.tabs.len());

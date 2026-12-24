@@ -108,6 +108,17 @@ impl<T> BrowserSlot<T> {
         self.retired.last().map(|(_, _, host)| host)
     }
 
+    /// 지금 보기를 번호와 함께 꺼낸다 (탭 보관함으로 옮김, 교체된 보기로 치지 않음).
+    pub fn take_current(&mut self) -> Option<(BrowserSerial, T)> {
+        self.current.take()
+    }
+
+    /// [`Self::take_current`] 로 꺼낸 보기를 같은 번호로 되돌린다. 그사이 다른 지금 보기가 있으면 돌려준다
+    /// (호출자가 없앤다).
+    pub fn put_current(&mut self, serial: BrowserSerial, host: T) -> Option<T> {
+        self.current.replace((serial, host)).map(|(_, old)| old)
+    }
+
     /// 지금 보기.
     pub fn current(&self) -> Option<&T> {
         self.current.as_ref().map(|(_, host)| host)
