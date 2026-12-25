@@ -69,3 +69,12 @@ git push origin v0.1.0
 - 받은 설치 파일 · portable SHA-256 이 `.sha256` · `winder-update.txt` (version=1.0.1) 와 일치, 파일 버전 1.0.1, 별도 설정 폴더 (`--config-dir`) 로 portable 실행 · 정상 종료 (0) 확인 → 게시 2026-12-21T15:20:09Z (Latest)
 - `releases/latest` → v1.0.1, `releases/latest/download/winder-update.txt` 가 받은 목록과 같음 (자동 업데이트 대상 1.0.1)
 - 개발 저장소 릴리스 `v1.0.1` 은 워크플로 대신 공개 릴리스에서 확인한 같은 파일 5개를 올려 게시 (해시 동일 확인)
+
+## v1.0.2 (2026-12-24)
+
+- 탭 전환 · 깜빡임 수정 릴리스 (개발 커밋 137a189, 사용자 요청 "배포까지해 공개랑비공개둘다")
+- `tools/check.ps1` 통과, `cargo build --workspace --release --locked` 성공. 측정 6개 (split · split-drag · navigate · column · tabs-idle · column-watch) 는 사용자 결정으로 재지 않음
+- 개발 저장소 (private) main · 태그 `v1.0.2` push. CI · Release 워크플로는 GitHub 계정 결제 문제로 시작되지 않음 (51531263534, 51531263872)
+- `tools/publish-public.ps1 -Tag v1.0.2` → 공개 커밋 e22b1f9, Release 워크플로 51531274176 · CI 51531269870 성공
+- 받은 설치 파일 · portable SHA-256 이 `.sha256` · `winder-update.txt` (version=1.0.2) 와 일치, portable 파일 버전 1.0.2, 별도 설정 폴더로 실행 · 정상 종료 (0) 확인 → 게시 2026-12-24T07:02:45Z (Latest)
+- `releases/latest/download/winder-update.txt` = 1.0.2. 개발 저장소 릴리스에는 같은 파일 5개를 올림 (해시 동일)

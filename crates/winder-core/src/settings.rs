@@ -10,6 +10,7 @@ use crate::keymap::{
     FileKeyOp, KeyAction, KeyBinding, KeyChord, KeyCode, KeyContext, Keymap, default_keymap,
 };
 use crate::layout::{LayoutKind, LayoutModel, Ratios};
+use crate::session::WindowPlacement;
 use crate::strings::{StrKey, text, text_with};
 use crate::theme::ThemeMode;
 use crate::toml_lite::{Doc, Table, Value, Writer};
@@ -106,6 +107,8 @@ pub struct LastLayout {
     pub layout: LayoutModel,
     /// pane 번호 순 보기 모드 (최대 4, 모자라면 자세히).
     pub views: Vec<ViewMode>,
+    /// 창 자리 (BR-G-16). 1.0.2 까지의 파일에는 없음 = 기본 자리.
+    pub window: Option<WindowPlacement>,
 }
 
 impl Default for LastLayout {
@@ -113,6 +116,7 @@ impl Default for LastLayout {
         Self {
             layout: LayoutModel::default(),
             views: vec![ViewMode::Details],
+            window: None,
         }
     }
 }
@@ -731,6 +735,15 @@ impl Settings {
                         .collect(),
                 ),
             );
+        // 바로 앞 표 (`last`) 에 이어 쓴다.
+        if let Some(p) = &self.last.window {
+            let sides = [p.left, p.top, p.width, p.height];
+            w.value(
+                "window",
+                &Value::Array(sides.map(|v| Value::Int(i64::from(v))).to_vec()),
+            )
+            .value("maximized", &Value::Bool(p.maximized));
+        }
         w.table("general")
             .value(
                 "remember_layout",
@@ -845,6 +858,29 @@ impl Settings {
                 .collect::<Option<Vec<_>>>()
         }) {
             s.last.views = views;
+        }
+        if let Some(window) = r.optional("last", "window", |v| {
+            let sides = v
+                .as_array()?
+                .iter()
+                .map(|i| i.as_int().and_then(|n| i32::try_from(n).ok()))
+                .collect::<Option<Vec<_>>>()?;
+            let [left, top, width, height] = sides[..] else {
+                return None;
+            };
+            (width > 0 && height > 0).then_some(WindowPlacement {
+                left,
+                top,
+                width,
+                height,
+                maximized: false,
+            })
+        }) {
+            let maximized = r.optional("last", "maximized", Value::as_bool);
+            s.last.window = Some(WindowPlacement {
+                maximized: maximized.unwrap_or(false),
+                ..window
+            });
         }
         if let Some(on) = r.optional("general", "remember_layout", Value::as_bool) {
             s.general.remember_layout = on;

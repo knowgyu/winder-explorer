@@ -65,13 +65,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, BM_CLICK, CreatePopupMenu, DestroyMenu, DestroyWindow, DispatchMessageW,
     GetMessageW, GetQueueStatus, GetWindowRect, IDC_WAIT, IsChild, IsWindow, IsWindowVisible,
     KillTimer, LoadCursorW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, PostMessageW,
-    PostQuitMessage, QS_PAINT, SW_HIDE, SW_SHOWDEFAULT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
-    SendMessageW, SetCursor, SetTimer, SetWindowPos, ShowWindow, TPM_RETURNCMD, TPM_TOPALIGN,
-    TrackPopupMenuEx, TranslateMessage, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_CLOSE,
-    WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND,
-    WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_SETFOCUS, WM_SETHOTKEY, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_SYSKEYDOWN,
-    WM_THEMECHANGED, WM_TIMER, WNDCLASS_STYLES, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
+    PostQuitMessage, QS_PAINT, SW_HIDE, SW_SHOWDEFAULT, SW_SHOWMAXIMIZED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOZORDER, SendMessageW, SetCursor, SetTimer, SetWindowPos, ShowWindow,
+    TPM_RETURNCMD, TPM_TOPALIGN, TrackPopupMenuEx, TranslateMessage, WA_INACTIVE, WINDOW_EX_STYLE,
+    WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED,
+    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST, WM_PAINT, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETFOCUS, WM_SETHOTKEY, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE,
+    WM_SYSKEYDOWN, WM_THEMECHANGED, WM_TIMER, WNDCLASS_STYLES, WS_CHILD, WS_CLIPCHILDREN,
+    WS_OVERLAPPEDWINDOW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE, DBT_DEVTYP_VOLUME, DEV_BROADCAST_HDR,
@@ -388,9 +389,15 @@ impl MainWindow {
         inner.loop_running.set(true);
         let hwnd = inner.hwnd.get();
         let shown = boundary::catch_panic("주 창 보이기", || {
+            // 바로 가기는 보통 "기본 창" 을 준다: 그대로 따르면 최대화가 풀린다. "최소화" 로 실행한 것만 따른다.
+            let show = if inner.maximize.get() && !session_ui::started_minimized() {
+                SW_SHOWMAXIMIZED
+            } else {
+                SW_SHOWDEFAULT
+            };
             // SAFETY: 우리 주 창, 실행한 쪽이 준 표시 방식을 따른다. UpdateWindow 가 첫 WM_PAINT 를 보낸다.
             unsafe {
-                let _ = ShowWindow(hwnd, SW_SHOWDEFAULT);
+                let _ = ShowWindow(hwnd, show);
                 let _ = UpdateWindow(hwnd);
             }
         });
@@ -543,6 +550,8 @@ pub(crate) struct Inner {
     observer: RefCell<Option<Box<dyn StartupObserver>>>,
     last_focus: Cell<HWND>,
     loop_running: Cell<bool>,
+    /// 처음 보일 때 최대화 (마지막 창 자리 · 복원, BR-G-16).
+    pub(crate) maximize: Cell<bool>,
     destroyed: Cell<bool>,
     probe: Arc<Mutex<UiSnapshot>>,
     /// U2 기본 보기 · 트리 효과 상태 (N17 · N18).
@@ -819,6 +828,7 @@ fn create_inner(config: MainWindowConfig) -> AppResult<Rc<Inner>> {
         observer: RefCell::new(observer),
         last_focus: Cell::new(HWND::default()),
         loop_running: Cell::new(false),
+        maximize: Cell::new(false),
         destroyed: Cell::new(false),
         probe: Arc::new(Mutex::new(UiSnapshot {
             hwnd: hwnd.0 as isize,

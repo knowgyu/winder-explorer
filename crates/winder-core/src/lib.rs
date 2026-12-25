@@ -22,6 +22,7 @@ pub mod layout;
 pub mod log;
 pub mod os;
 pub mod path;
+pub mod placement;
 pub mod preview;
 pub mod recycle;
 pub mod search;

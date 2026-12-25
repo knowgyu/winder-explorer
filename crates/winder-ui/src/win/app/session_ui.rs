@@ -6,6 +6,7 @@
 //! - 정상 종료 ([`shutdown`]): 마지막 레이아웃을 설정에 넣어 저장, 작업 스레드를 끝낸 뒤 자기 세션 파일 삭제
 //! - 설정 저장 · 다른 창 알림 (BR-G-40): 작업 스레드가 원자 저장 성공 뒤 등록 메시지를 모든 최상위 창에
 //!   보낸다 (wParam = 보낸 프로세스 ID). 받은 창은 작업 스레드에서 설정을 다시 읽어 `SettingsReloaded`
+//! - 창 자리 (BR-G-16): 정상 종료 때 저장, 새 창은 그 자리 (모니터가 없으면 기본, 이미 창이 있으면 비켜서)
 //! - 복원 제안 [복원] = 세션 파일마다 새 창 (`--restore <이름>`), [버리기] = 파일 삭제
 
 use std::cell::RefCell;
@@ -14,6 +15,7 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::Instant;
 
+use winder_core::placement::{self, WorkArea};
 use winder_core::session::{SessionClock, SessionFile, WindowPlacement, classify_orphans};
 use winder_core::settings::{LastLayout, Settings, keymap_with};
 use winder_core::state::{Command, Effect};
@@ -22,19 +24,29 @@ use winder_core::task::PaneId;
 use winder_core::view::ViewMode;
 use winder_shell::settings::{self as files, ConfigPaths};
 use winder_shell::{log_debug, log_warn, system};
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowPlacement, HWND_BROADCAST, KillTimer, PostMessageW, RegisterWindowMessageW, SW_HIDE,
-    SW_SHOWMAXIMIZED, SetTimer, SetWindowPlacement, WINDOWPLACEMENT,
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromRect, MonitorFromWindow,
 };
-use windows::core::w;
+use windows::Win32::System::Threading::{GetStartupInfoW, STARTF_USESHOWWINDOW, STARTUPINFOW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetClassNameW, GetWindowPlacement, GetWindowRect, HWND_BROADCAST, IsWindowVisible,
+    KillTimer, PostMessageW, RegisterWindowMessageW, SW_MINIMIZE, SW_SHOWMAXIMIZED,
+    SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE, SWP_NOACTIVATE, SWP_NOZORDER, SetTimer, SetWindowPos,
+    WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED,
+};
+use windows::core::{BOOL, w};
 
 use super::{Inner, dispatch};
-use crate::ids::{TIMER_SESSION, TIMER_SESSION_DUE};
-use crate::win::{Sender, UiEvent};
+use crate::geometry::scale;
+use crate::ids::{CLASS_MAIN_WINDOW, TIMER_SESSION, TIMER_SESSION_DUE};
+use crate::win::{Sender, UiEvent, window_dpi};
 
 /// 창 위치 변경 확인 간격 (ms, 명령 없이 바뀌는 값).
 const TICK_MS: u32 = 1000;
+/// 같은 자리에 창이 있으면 비키는 거리 (DIP).
+const CASCADE_DIP: i32 = 32;
 
 /// 시작 입력 (`MainWindowConfig` 의 U6 항목).
 pub(crate) struct Startup {
@@ -112,6 +124,7 @@ pub(crate) fn startup(inner: &Inner, start: Startup) {
         views,
         save_allowed,
     } = start;
+    let last_window = settings.last.window;
     inner.state.borrow_mut().settings = settings;
     use_keymap(inner);
     let started_ms = files::own_start_ms();
@@ -140,6 +153,10 @@ pub(crate) fn startup(inner: &Inner, start: Startup) {
     match restore {
         Some(file) => apply_restore(inner, file),
         None => {
+            // 측정 · 검증은 늘 같은 자리와 크기에서 잰다.
+            if session {
+                open_window(inner, last_window);
+            }
             for (index, view) in views.into_iter().enumerate() {
                 let pane = PaneId(u8::try_from(index).unwrap_or(0));
                 let current = inner.state.borrow().pane(pane).map(|p| p.view.mode);
@@ -161,7 +178,7 @@ pub(crate) fn startup(inner: &Inner, start: Startup) {
 }
 
 fn apply_restore(inner: &Inner, file: SessionFile) {
-    place_window(inner.hwnd.get(), file.window);
+    place_window(inner, file.window);
     dispatch(inner, Command::RestoreSession(Box::new(file.clone())));
     if let Some(first) = file.pane(PaneId(0)) {
         dispatch(inner, Command::SetViewMode(PaneId(0), first.view));
@@ -321,6 +338,7 @@ pub(crate) fn shutdown(inner: &Inner) {
             state.settings.last = LastLayout {
                 layout: state.layout,
                 views,
+                window: Some(placement(hwnd)).filter(|p| p.width > 0 && p.height > 0),
             };
             state.settings.to_toml()
         };
@@ -410,48 +428,172 @@ fn work(paths: &ConfigPaths, name: &str, sender: &Sender, job: Job) {
 
 // ---------- 창 위치 ----------
 
+/// 창 자리 (화면 좌표). `WINDOWPLACEMENT` 의 보통 크기 자리는 작업 영역 기준이라 작업 표시줄이 왼쪽 · 위에 있으면
+/// 그만큼 어긋난다: 보통 창은 보이는 자리를 그대로, 최대화 · 최소화한 창만 화면 좌표로 바꿔 쓴다.
 fn placement(hwnd: HWND) -> WindowPlacement {
     let mut wp = WINDOWPLACEMENT {
         length: size_of::<WINDOWPLACEMENT>() as u32,
         ..Default::default()
     };
-    // SAFETY: 우리 주 창, 크기를 채운 지역 구조체.
-    if unsafe { GetWindowPlacement(hwnd, &mut wp) }.is_err() {
+    let mut shown = RECT::default();
+    // SAFETY: 우리 주 창 (또는 열거로 받은 창), 크기를 채운 지역 구조체.
+    if unsafe { GetWindowPlacement(hwnd, &mut wp).and_then(|()| GetWindowRect(hwnd, &mut shown)) }
+        .is_err()
+    {
         return WindowPlacement::default();
     }
-    let r = wp.rcNormalPosition;
-    WindowPlacement {
+    let zoomed = wp.showCmd == SW_SHOWMAXIMIZED.0 as u32;
+    let iconic = wp.showCmd == SW_SHOWMINIMIZED.0 as u32;
+    let window = |r: RECT, maximized| WindowPlacement {
         left: r.left,
         top: r.top,
         width: r.right - r.left,
         height: r.bottom - r.top,
-        maximized: wp.showCmd == SW_SHOWMAXIMIZED.0 as u32,
+        maximized,
+    };
+    if !zoomed && !iconic {
+        return window(shown, false);
+    }
+    let normal = wp.rcNormalPosition;
+    // SAFETY: 지역 사각형.
+    let monitor = unsafe { MonitorFromRect(&normal, MONITOR_DEFAULTTONEAREST) };
+    let Some((full, from)) = monitor_areas(monitor) else {
+        return window(normal, zoomed);
+    };
+    // 최소화한 채 닫아도 최대화했던 창은 최대화로 기억한다.
+    let mut place = window(normal, zoomed || wp.flags.contains(WPF_RESTORETOMAXIMIZED));
+    place.left += from.left - full.left;
+    place.top += from.top - full.top;
+    if iconic {
+        return place;
+    }
+    // SAFETY: 위와 같은 창.
+    match monitor_areas(unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) }) {
+        Some((_, to)) => placement::carry(place, from, to),
+        None => place,
     }
 }
 
-/// 복원 창 위치 (보이기 전). 최대화 = 바로 최대화로 보임, 그 밖 = 감춘 채 위치만 (보이기는 `run`).
-fn place_window(hwnd: HWND, window: WindowPlacement) {
+/// 모니터 전체와 작업 영역.
+fn monitor_areas(monitor: HMONITOR) -> Option<(WorkArea, WorkArea)> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let area = |r: RECT| WorkArea {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    };
+    // SAFETY: 크기를 채운 지역 구조체 (모니터 핸들이 틀리면 실패만 한다).
+    unsafe { GetMonitorInfoW(monitor, &mut info) }
+        .as_bool()
+        .then(|| (area(info.rcMonitor), area(info.rcWork)))
+}
+
+/// 모든 모니터의 작업 영역.
+fn work_areas() -> Vec<WorkArea> {
+    unsafe extern "system" fn each(monitor: HMONITOR, _: HDC, _: *mut RECT, found: LPARAM) -> BOOL {
+        // SAFETY: 아래 호출이 넘긴 Vec (열거가 끝날 때까지 유효, 같은 스레드).
+        let found = unsafe { &mut *(found.0 as *mut Vec<WorkArea>) };
+        found.extend(monitor_areas(monitor).map(|(_, work)| work));
+        true.into()
+    }
+    let mut found = Vec::new();
+    // SAFETY: 열거는 이 호출 안에서 끝난다.
+    let _ = unsafe { EnumDisplayMonitors(None, None, Some(each), LPARAM(&raw mut found as isize)) };
+    found
+}
+
+/// 보이는 다른 Winder 창의 왼쪽 위 (다른 프로세스 포함).
+fn other_windows(own: HWND) -> Vec<(i32, i32)> {
+    struct Search {
+        own: HWND,
+        found: Vec<(i32, i32)>,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, search: LPARAM) -> BOOL {
+        // SAFETY: 아래 호출이 넘긴 값 (열거가 끝날 때까지 유효, 같은 스레드).
+        let search = unsafe { &mut *(search.0 as *mut Search) };
+        let mut class = [0u16; 64];
+        // SAFETY: 열거가 준 창, 지역 버퍼. 창이 그 사이 없어지면 실패만 한다.
+        let ours = unsafe {
+            hwnd != search.own && IsWindowVisible(hwnd).as_bool() && {
+                let len = usize::try_from(GetClassNameW(hwnd, &mut class)).unwrap_or(0);
+                String::from_utf16_lossy(&class[..len]) == CLASS_MAIN_WINDOW
+            }
+        };
+        if ours {
+            let p = placement(hwnd);
+            search.found.push((p.left, p.top));
+        }
+        true.into()
+    }
+    let mut search = Search {
+        own,
+        found: Vec::new(),
+    };
+    // SAFETY: 열거는 이 호출 안에서 끝난다.
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut search as isize)) };
+    search.found
+}
+
+/// 새 창 자리 (BR-G-16): 마지막에 닫은 창의 자리, 쓸 수 없으면 만들 때의 기본 자리.
+fn open_window(inner: &Inner, last: Option<WindowPlacement>) {
+    let hwnd = inner.hwnd.get();
+    let areas = work_areas();
+    // 기본 자리도 작업 표시줄에 가리지 않게 맞춘다.
+    let start = placement(hwnd);
+    let base = last
+        .and_then(|last| placement::fit(last, &areas))
+        .or_else(|| placement::fit(start, &areas))
+        .unwrap_or(start);
+    let step = scale(CASCADE_DIP, window_dpi(hwnd));
+    place_window(
+        inner,
+        placement::cascade(base, &other_windows(hwnd), step, &areas),
+    );
+}
+
+/// "최소화된 창" 으로 실행했나 (바로 가기 설정 · `start /min`).
+pub(crate) fn started_minimized() -> bool {
+    let mut info = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: 크기를 채운 지역 구조체.
+    unsafe { GetStartupInfoW(&mut info) };
+    info.dwFlags.contains(STARTF_USESHOWWINDOW)
+        && [SW_SHOWMINIMIZED, SW_MINIMIZE, SW_SHOWMINNOACTIVE]
+            .iter()
+            .any(|c| c.0 == i32::from(info.wShowWindow))
+}
+
+/// 창 위치 (보이기 전, 감춘 채 자리만). 보이기 · 최대화는 `run`.
+fn place_window(inner: &Inner, window: WindowPlacement) {
     if window.width <= 0 || window.height <= 0 {
         return;
     }
-    let show = if window.maximized {
-        SW_SHOWMAXIMIZED
-    } else {
-        SW_HIDE
-    };
-    let wp = WINDOWPLACEMENT {
-        length: size_of::<WINDOWPLACEMENT>() as u32,
-        showCmd: show.0 as u32,
-        rcNormalPosition: windows::Win32::Foundation::RECT {
-            left: window.left,
-            top: window.top,
-            right: window.left + window.width,
-            bottom: window.top + window.height,
-        },
-        ..Default::default()
-    };
-    // SAFETY: 우리 주 창, 크기를 채운 지역 구조체.
-    if let Err(error) = unsafe { SetWindowPlacement(hwnd, &wp) } {
-        log_warn!("복원 창 위치 적용 실패: {error}");
+    let hwnd = inner.hwnd.get();
+    inner.maximize.set(window.maximized);
+    // 배율이 다른 모니터로 옮겨 가면 WM_DPICHANGED 가 크기를 다시 정한다. 저장한 크기는 이미 그 모니터의
+    // 물리 px 라서, 옮긴 뒤 한 번 더 놓는다.
+    for _ in 0..2 {
+        // SAFETY: 우리 주 창.
+        let placed = unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                window.left,
+                window.top,
+                window.width,
+                window.height,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        };
+        if let Err(error) = placed {
+            log_warn!("창 위치 적용 실패: {error}");
+            return;
+        }
     }
 }

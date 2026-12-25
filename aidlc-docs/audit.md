@@ -2925,3 +2925,11 @@ Winder같은거 어때"
 **Context**: Operations - Deployment Execution (수정 릴리스)
 
 ---
+
+## v1.0.3 릴리스 - 창 위치 기억
+**Timestamp**: 2026-12-25T15:45:07Z
+**User Input**: "매일 걸리는 것부터 / 커서 위치, 체크 줄, Winder 창 위치. 저장 쪽과 탭 복원은 나중에" / "합치고 배포 / main에 합치고 DeskBoard 1.7.12, Winder 1.0.3을 공개·비공개에 올립니다"
+**AI Response**: "feat/window-place (a8a504e) 를 main 에 fast-forward, 버전 1.0.3. 창 자리 규칙 = BR-G-16. 개발 저장소 (private) · 공개 저장소 양쪽에 태그 · 릴리스"
+**Context**: Operations - Deployment Execution (수정 릴리스)
+
+---

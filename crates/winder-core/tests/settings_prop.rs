@@ -99,9 +99,10 @@ fn settings() -> BoxedStrategy<Settings> {
         ratio(),
         proptest::collection::vec(view(), 1..=4),
         valid_overrides(),
+        proptest::option::of(window_place()),
     )
         .prop_map(
-            |(kind, folder, enabled, combo, layout, x, y, views, keys)| Settings {
+            |(kind, folder, enabled, combo, layout, x, y, views, keys, window)| Settings {
                 start: StartSetting { kind, folder },
                 keys,
                 launch: LaunchSetting { enabled, combo },
@@ -113,10 +114,28 @@ fn settings() -> BoxedStrategy<Settings> {
                         ratios: Ratios { x, y },
                     },
                     views,
+                    window,
                 },
             },
         )
         .boxed()
+}
+
+fn window_place() -> impl Strategy<Value = WindowPlacement> {
+    (
+        any::<i32>(),
+        any::<i32>(),
+        1..=i32::MAX,
+        1..=i32::MAX,
+        any::<bool>(),
+    )
+        .prop_map(|(left, top, width, height, maximized)| WindowPlacement {
+            left,
+            top,
+            width,
+            height,
+            maximized,
+        })
 }
 
 fn location() -> BoxedStrategy<Location> {
