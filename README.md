@@ -3,8 +3,8 @@
 Windows 11 용 파일 탐색기 (Rust, Win32 · COM 공개 API 만 사용). 설치 파일 또는 exe 1개 (portable) 로 실행하며, 실행할 때마다 새 프로세스 · 새 창으로 열립니다.
 
 <p align="center">
-<a href="docs/assets/Winder-intro.mp4"><img src="docs/assets/winder-intro.webp" alt="Winder 소개 영상: 초성으로 폴더를 열고, 칼럼 보기와 네 칸 분할을 거쳐 고른 파일을 옆 칸으로 복사하는 모습"></a><br>
-<sub>예시 폴더로 다시 그린 소개 영상입니다. 누르면 큰 영상 파일 (22초, 소리 없음) 로 이동합니다.</sub>
+<a href="docs/assets/Winder-intro.mp4?raw=true"><img src="docs/assets/winder-intro.webp" alt="Winder 소개 영상: 초성으로 폴더를 열고, 칼럼 보기와 네 칸 분할을 거쳐 고른 파일을 옆 칸으로 복사하는 모습"></a><br>
+<sub>예시 폴더로 다시 그린 소개 영상입니다. 누르면 고화질 영상 (mp4, 22초, 소리 없음) 을 내려받습니다.</sub>
 </p>
 
 ## 내려받기
