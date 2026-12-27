@@ -5,7 +5,7 @@
 //! 돌아간다 (정상 실행에는 타이머 · 기록 없음). 관찰자가 있으면:
 //!
 //! - 측정 지점 (LC-20, [`FolderPoint`]): 이동 호출 (`Effect::Navigate`) · 이동 완료 · 열거 끝 (`EnumDone`) ·
-//!   필터 적용 (`Effect::ApplyFilter`) · 완성 목록 표시. 지점에서는 시각만 쌓고, 다음 관찰 때 차례로 넘긴다
+//!   필터 적용 (`Effect::ApplyFilter` 뒤 보기 채우기 시작) · 완성 목록 표시. 지점에서는 시각만 쌓고, 다음 관찰 때 차례로 넘긴다
 //!   (관찰자가 지점 안에서 화면을 건드리지 않게)
 //! - 관찰 ([`FolderObserver::tick`]): 메시지 1건 처리마다 + 측정 중에만 켜는 5ms 타이머 (`MEASURE_POLL`).
 //!   관찰자는 [`FolderDriver`] 로 상태 (항목 수 · 그릴 창 남음 · UI 단일 작업 최대) 를 읽고 입력을 흉내 낸다
@@ -31,7 +31,7 @@ const TIMER_MEASURE: usize = 0x5801;
 const MEASURE_POLL_MS: u32 = 5;
 
 /// LC-20 측정 지점.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FolderPoint {
     /// `Effect::Navigate` 로 기본 보기 이동을 호출함 (`nav_call`).
     NavCall,
@@ -39,8 +39,9 @@ pub enum FolderPoint {
     NavComplete,
     /// 폴더 보기 열거 끝 (`EnumDone`, 콜백 시각).
     EnumDone,
-    /// `Effect::ApplyFilter` 처리 시작 (`filter_applied`).
-    FilterApplied,
+    /// 이 필터 문자열로 보기를 채우기 시작함 (`filter_applied`). 빠르게 입력하면 앞 글자의 적용이 마지막 입력 뒤에
+    /// 올 수 있어 어느 필터인지 함께 보낸다.
+    FilterApplied(std::sync::Arc<str>),
     /// 주소창 완성 목록이 후보와 함께 보임 (`completion_shown`).
     CompletionShown,
 }

@@ -3,12 +3,15 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use winder_core::jump::{Candidate, CandidateKind, JumpIndex, candidates, commands, is_jump_path};
 use winder_core::state::Command;
 use winder_core::strings::{StrKey, text_with};
 use winder_core::task::PaneId;
+use winder_shell::known::FolderCheck;
 use winder_shell::{log_debug, log_warn};
 
 use super::{Inner, dispatch, session_ui, spawn_helper};
@@ -29,7 +32,8 @@ struct Jump {
     pins_at: Option<Instant>,
     /// pane 마다 마지막으로 기록한 경로 (같은 위치 반복 기록 방지).
     seen: BTreeMap<PaneId, String>,
-    dirty: bool,
+    /// 저장할 변경이 있음 (저장 스레드가 실패하면 다시 켠다).
+    dirty: Arc<AtomicBool>,
     saved_at: Option<Instant>,
 }
 
@@ -233,7 +237,7 @@ pub(crate) fn observe(inner: &Inner) {
             }
             j.index.record(&path, stamp);
             j.seen.insert(pane, path);
-            j.dirty = true;
+            j.dirty.store(true, Ordering::SeqCst);
         }
     });
 }
@@ -243,7 +247,8 @@ pub(crate) fn tick() {
     save(false);
 }
 
-/// 종료: 바뀐 기록 저장 (보조 스레드를 기다린다, 짧은 파일 1개).
+/// 종료: 바뀐 기록 저장 (보조 스레드를 기다린다, 짧은 파일 1개). 저장 위치를 세션 쪽에 물으므로 세션 정리보다 먼저
+/// 부른다.
 pub(crate) fn shutdown() {
     save(true);
 }
@@ -255,19 +260,19 @@ fn save(wait: bool) {
     let job = JUMP.with(|j| {
         let mut j = j.borrow_mut();
         let due = j.saved_at.is_none_or(|at| at.elapsed() >= SAVE_EVERY);
-        if !j.dirty || (!wait && !due) {
+        if (!wait && !due) || !j.dirty.swap(false, Ordering::SeqCst) {
             return None;
         }
-        j.dirty = false;
         j.saved_at = Some(Instant::now());
-        Some(j.index.clone())
+        Some((j.index.clone(), Arc::clone(&j.dirty)))
     });
-    let Some(index) = job else {
+    let Some((index, dirty)) = job else {
         return;
     };
     let stamp = now();
     let work = move || {
         if let Err(error) = winder_shell::settings::save_jump(&paths, &index, stamp) {
+            dirty.store(true, Ordering::SeqCst);
             log_warn!("빠른 이동 기록 저장 실패: {error}");
         }
     };
@@ -318,7 +323,8 @@ pub(crate) fn open(inner: &Inner) {
     quick_jump::open(inner.hwnd.get(), inner.dpi(), inner.palette(), list);
 }
 
-/// 고른 경로: 보조 스레드에서 폴더가 있는지 확인한 뒤 [`chosen`].
+/// 고른 경로: 지금 pane 이면 바로 이동을 요청하고 (주소창 이동과 같은 대체 · 취소 규칙), 새 탭이면 보조 스레드에서
+/// 폴더가 있는지 먼저 확인한다 ([`checked`], 없는 폴더로 빈 탭을 만들지 않게).
 pub(crate) fn choose(inner: &Inner, candidate: Candidate, new_tab: bool) {
     use winder_core::keymap::KeyAction;
     let needs_tab = match candidate.kind {
@@ -352,33 +358,34 @@ pub(crate) fn choose(inner: &Inner, candidate: Candidate, new_tab: bool) {
         }
         _ => {}
     }
-    let path = candidate.path;
+    if new_tab {
+        check(inner, candidate.path, true);
+    } else {
+        let pane = inner.active();
+        dispatch(inner, Command::JumpRequested(pane, candidate.path));
+    }
+}
+
+/// `Effect::JumpFailed`: 열지 못한 폴더가 사라졌는지 확인한다.
+pub(crate) fn failed(inner: &Inner, path: String) {
+    check(inner, path, false);
+}
+
+fn check(inner: &Inner, path: String, new_tab: bool) {
     let sender = inner.sender.clone();
     spawn_helper("winder-jump-check", move || {
-        let exists = std::path::Path::new(&path).is_dir();
+        let check = winder_shell::known::check_folder(&path);
         sender.send(UiEvent::JumpChosen {
             path,
-            exists,
+            check,
             new_tab,
         });
     });
 }
 
-/// 확인 결과: 있으면 활성 pane (또는 새 탭) 으로 이동, 없으면 기록에서 빼고 알림 (FR-48).
-pub(crate) fn chosen(inner: &Inner, path: String, exists: bool, new_tab: bool) {
-    if !exists {
-        JUMP.with(|j| {
-            let mut j = j.borrow_mut();
-            j.index.remove(&path);
-            j.dirty = true;
-        });
-        dispatch(
-            inner,
-            Command::Notify(text_with(StrKey::QuickJumpMissing, &[&path])),
-        );
-        return;
-    }
-    if new_tab {
+/// 확인 결과: 새 탭이면 열고, 사라진 폴더는 기록에서 빼고 알린다 (FR-48). 지금 연결할 수 없는 폴더는 알리기만 한다.
+pub(crate) fn checked(inner: &Inner, path: String, check: FolderCheck, new_tab: bool) {
+    if new_tab && check == FolderCheck::Exists {
         if inner.state.borrow().tabs.len() >= winder_core::state::TAB_LIMIT {
             dispatch(
                 inner,
@@ -390,6 +397,15 @@ pub(crate) fn chosen(inner: &Inner, path: String, exists: bool, new_tab: bool) {
         super::tabs_ui::open_path_in_new_tab(inner, path);
         return;
     }
-    let pane = inner.active();
-    dispatch(inner, Command::AddressSubmitted(pane, path));
+    let notice = if check == FolderCheck::Gone {
+        JUMP.with(|j| {
+            let mut j = j.borrow_mut();
+            j.index.remove(&path, now());
+            j.dirty.store(true, Ordering::SeqCst);
+        });
+        StrKey::QuickJumpMissing
+    } else {
+        StrKey::QuickJumpUnreachable
+    };
+    dispatch(inner, Command::Notify(text_with(notice, &[&path])));
 }

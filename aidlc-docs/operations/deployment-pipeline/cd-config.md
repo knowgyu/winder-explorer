@@ -78,3 +78,12 @@ git push origin v0.1.0
 - `tools/publish-public.ps1 -Tag v1.0.2` → 공개 커밋 e22b1f9, Release 워크플로 51531274176 · CI 51531269870 성공
 - 받은 설치 파일 · portable SHA-256 이 `.sha256` · `winder-update.txt` (version=1.0.2) 와 일치, portable 파일 버전 1.0.2, 별도 설정 폴더로 실행 · 정상 종료 (0) 확인 → 게시 2026-12-24T07:02:45Z (Latest)
 - `releases/latest/download/winder-update.txt` = 1.0.2. 개발 저장소 릴리스에는 같은 파일 5개를 올림 (해시 동일)
+
+## v1.0.3 (2026-12-26)
+
+- 창 위치 기억 릴리스 (개발 커밋 42ad858, 사용자 요청 "합치고 배포")
+- `tools/check.ps1` 통과, `cargo build --workspace --release --locked` 성공. 성능 측정은 다시 하지 않음
+- 개발 저장소 (private) main · 태그 `v1.0.3` push. CI · Release 워크플로는 GitHub 계정 결제 문제로 시작되지 않음 (51809604584, 51809604614)
+- `tools/publish-public.ps1 -Tag v1.0.3` → 공개 커밋 136f8c4, Release 워크플로 51809612885 · CI 51809608734 성공
+- 받은 설치 파일 · portable SHA-256 이 `.sha256` · `winder-update.txt` (version=1.0.3) 와 일치, portable 파일 버전 1.0.3. 별도 설정 폴더로 실행해 모니터 이동 · 최대화 · 최소화 · 여러 창 · 없는 모니터 · 옛 설정 파일 확인 (모니터 3대 모두 150%, 배율이 다른 모니터는 확인 못 함) → 게시 2026-12-25T15:53:56Z (Latest)
+- `releases/latest/download/winder-update.txt` = 1.0.3. 개발 저장소 릴리스에는 같은 파일 5개를 올림 (해시 동일)

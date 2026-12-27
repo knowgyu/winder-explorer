@@ -195,6 +195,11 @@ pub const TIMER_SESSION_DUE: usize = 0x5B02;
 /// 주 창 타이머: 기본 보기 큰 선택 이어 읽기 (`app/preview_ui.rs`, 타이머 함수 = `selection_timer`, 1 ms, 읽기가
 /// 남은 동안만, NFR-03).
 pub const TIMER_SELECTION_READ: usize = 0x5A10;
+/// 주 창 타이머: 비운 기본 보기에 필터 결과 다시 채우기 (`app.rs` `apply_filter`, 1회용).
+pub const TIMER_FILTER_REFILL: usize = 0x5A11;
+
+/// 이름 검색 결과 정렬.
+pub const TIMER_RESULTS_SORT: usize = 0x5A12;
 /// 입력이 밀려 있어 미룬 pane 대기열 (`app/split_ui.rs`, 주 창 1회용).
 pub const TIMER_SPLIT_JOB: usize = 0x5C01;
 /// 다시 만든 보기의 스크롤 되살리기 다시 해 보기 (`app/split_ui.rs`, 주 창).

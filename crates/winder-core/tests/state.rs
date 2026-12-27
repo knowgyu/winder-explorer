@@ -33,12 +33,12 @@ use winder_core::hotkey::{HotkeyCombo, HotkeyStatus, NoticeDismissal};
 use winder_core::keymap::KeyContext;
 use winder_core::layout::LayoutModel;
 use winder_core::recycle::{CompletedOp, ItemRestore, RecycledItem, RecycledRecord, RestoreReport};
-use winder_core::search::{SearchSpec, SearchState};
+use winder_core::search::{ScanPhase, SearchSource, SearchSpec, SearchState};
 use winder_core::startup::{ExitCode, StartupStage, StartupTiming};
 use winder_core::state::{
     AddressMode, CloseCheck, CloseState, Command, DEFAULT_DPI, EXIT_IDLE_CONFIRM, Effect,
-    IconState, NavKind, NoticeKind, PendingNav, ResolvePurpose, SHELL_REF_WARN_AFTER,
-    TREE_SELECTION_WINDOW, WindowState, reduce,
+    IconState, NavKind, NoticeKind, PendingNav, ResolvePurpose, ResultsChange,
+    SHELL_REF_WARN_AFTER, TREE_SELECTION_WINDOW, WindowState, reduce,
 };
 use winder_core::strings::{StrKey, text, text_with};
 use winder_core::task::{
@@ -1828,7 +1828,7 @@ fn searching_shows_results_and_escape_returns() {
     let results = at(&["Search", "보고서"]);
     let ready = TaskOutcome::SearchReady {
         location: results.clone(),
-        indexed: false,
+        source: SearchSource::Unindexed,
     };
     assert_eq!(
         finish(&mut state, &spec, ready),
@@ -1893,7 +1893,7 @@ fn preparing_searches_can_be_closed_or_replaced() {
         &spec,
         TaskOutcome::SearchReady {
             location: results.clone(),
-            indexed: true,
+            source: SearchSource::Indexed,
         },
     );
     complete(&mut state, &results);
@@ -1915,6 +1915,120 @@ fn preparing_searches_can_be_closed_or_replaced() {
         banners(&state).last().cloned(),
         Some(text_with(StrKey::SearchFailed, &["색인 (입출력 오류)"]))
     );
+}
+
+/// 색인 없는 폴더의 이름 검색 결과 화면. 검색어가 달라도 셸 위치는 같다.
+fn shown_names(state: &mut WindowState, query: &str) -> (TaskSpec, Vec<Effect>) {
+    let spec = submit_of(
+        &reduce(state, Command::SearchSubmitted(P0, query.to_owned())),
+        TaskKey::Pane(P0),
+    );
+    let results = Location::Item {
+        id: id(200),
+        name: format!("검색 결과: {query}"),
+    };
+    let ready = TaskOutcome::SearchReady {
+        location: results.clone(),
+        source: SearchSource::Names,
+    };
+    finish(state, &spec, ready);
+    let shell = Location::Item {
+        id: id(200),
+        name: "셸 이름".to_owned(),
+    };
+    let effects = complete(state, &shell);
+    (submit_of(&effects, TaskKey::Scan(P0)), effects)
+}
+
+fn found(n: u8, last: bool, more: bool) -> TaskOutcome {
+    TaskOutcome::Found {
+        items: vec![id(n)],
+        last,
+        more,
+    }
+}
+
+fn phase(state: &WindowState) -> Option<ScanPhase> {
+    state.panes[0].scan.map(|scan| scan.phase)
+}
+
+/// 도착하면 비우고 찾기 시작, 묶음마다 바로 보임, 느림 안내 없음. 첫 Esc = 중지 (찾은 것은 남음).
+#[test]
+fn a_name_search_fills_the_results_and_can_be_stopped() {
+    let (mut state, work) = at_work();
+    let (scan, effects) = shown_names(&mut state, "보고서");
+    let search = SearchSpec {
+        query: "보고서".to_owned(),
+        scope: work.clone(),
+    };
+    assert_eq!(scan.kind, TaskKind::ScanNames(search));
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Results(P0, ResultsChange::Clear(_))))
+    );
+    assert_eq!(state.tab_titles(), ["검색 결과: 보고서"]);
+    assert!(state.notices.is_empty());
+    assert_eq!(
+        finish(&mut state, &scan, found(1, false, false)),
+        [Effect::Results(P0, ResultsChange::Add(vec![id(1)]))]
+    );
+    assert!(state.panes[0].is_loading());
+    let stopped = reduce(&mut state, Command::StopLoading(P0));
+    assert!(stopped.contains(&Effect::CancelTask(TaskKey::Scan(P0))));
+    assert_eq!(phase(&state), Some(ScanPhase::Stopped));
+    assert!(!state.panes[0].is_loading());
+    assert!(state.panes[0].search.is_showing());
+    assert!(finish(&mut state, &scan, found(2, false, false)).is_empty());
+
+    // 새로 고침 = 처음부터 다시, 끝까지 찾음 · 상한.
+    let again = submit_of(&reduce(&mut state, Command::Refresh(P0)), TaskKey::Scan(P0));
+    finish(&mut state, &again, found(3, true, false));
+    assert_eq!(phase(&state), Some(ScanPhase::Complete));
+    let again = submit_of(&reduce(&mut state, Command::Refresh(P0)), TaskKey::Scan(P0));
+    finish(&mut state, &again, found(3, true, true));
+    assert_eq!(phase(&state), Some(ScanPhase::Limited));
+
+    let effects = reduce(&mut state, Command::SearchClosed(P0));
+    assert_eq!(navigations(&effects), std::slice::from_ref(&work));
+    complete(&mut state, &work);
+    assert_eq!(state.panes[0].scan, None);
+}
+
+/// 결과 화면에서 다시 검색: 셸 위치가 같아도 기록에 남고, 늦은 이전 결과는 섞이지 않는다. 떠나면 찾기를 그만둔다.
+#[test]
+fn a_second_name_search_replaces_the_first() {
+    let (mut state, work) = at_work();
+    let (first, _) = shown_names(&mut state, "a");
+    let before = back_titles(&state).len();
+    let (second, _) = shown_names(&mut state, "b");
+    assert_eq!(back_titles(&state).len(), before + 1);
+    assert_eq!(state.tab_titles(), ["검색 결과: b"]);
+    assert!(finish(&mut state, &first, found(1, false, false)).is_empty());
+    shown_names(&mut state, "b");
+    assert_eq!(back_titles(&state).len(), before + 1, "같은 검색은 한 번만");
+    assert!(finish(&mut state, &second, found(1, false, false)).is_empty());
+
+    go(&mut state, &work);
+    assert_eq!(state.panes[0].scan, None);
+    assert_eq!(state.panes[0].search, SearchState::None);
+}
+
+/// 새 탭은 비어 있는 결과 화면 대신 검색 범위로 열리고, 찾던 탭은 돌아오면 다시 찾는다. 중지한 검색은 그대로 둔다.
+#[test]
+fn a_name_search_restarts_when_its_tab_returns() {
+    let (mut state, work) = at_work();
+    shown_names(&mut state, "a");
+    let left = reduce(&mut state, Command::NewTab);
+    assert!(left.contains(&Effect::CancelTask(TaskKey::Scan(P0))));
+    assert_eq!(state.panes[0].location, work);
+    let back = reduce(&mut state, Command::SelectTab(0));
+    assert_eq!(count_submits(&back, TaskKey::Scan(P0)), 1);
+    reduce(&mut state, Command::StopLoading(P0));
+    reduce(&mut state, Command::SelectTab(1));
+    let back = reduce(&mut state, Command::SelectTab(0));
+    assert_eq!(count_submits(&back, TaskKey::Scan(P0)), 0);
+    assert_eq!(phase(&state), Some(ScanPhase::Stopped));
 }
 
 // ---------- 흐름 12: 느린 경로 · 중지 · 새로 고침 (BR-N-45 ~ 50, AC-30-1 · AC-30-2) ----------
@@ -2134,7 +2248,7 @@ fn a_new_window_opens_at_the_active_location() {
         &spec,
         TaskOutcome::SearchReady {
             location: results.clone(),
-            indexed: true,
+            source: SearchSource::Indexed,
         },
     );
     complete(&mut state, &results);
@@ -2277,7 +2391,7 @@ fn incomplete_op_requests_are_ignored() {
         request(rename(" b.txt"), vec![a.clone()], None),
         request(rename(""), vec![a.clone()], None),
         request(FileOpKind::NewFolder, Vec::new(), None),
-        request(FileOpKind::Paste, Vec::new(), None),
+        request(FileOpKind::Paste { sequence: 0 }, Vec::new(), None),
     ] {
         assert!(
             reduce(&mut state, Command::FileOpRequested(ignored.clone())).is_empty(),
@@ -2289,7 +2403,11 @@ fn incomplete_op_requests_are_ignored() {
         request(FileOpKind::DeletePermanent, vec![a.clone()], None),
         request(FileOpKind::Move, vec![a.clone()], Some(work.clone())),
         request(rename("b.txt"), vec![a.clone()], None),
-        request(FileOpKind::Paste, Vec::new(), Some(work.clone())),
+        request(
+            FileOpKind::Paste { sequence: 0 },
+            Vec::new(),
+            Some(work.clone()),
+        ),
     ] {
         let (_, submitted) = op_submit(&reduce(
             &mut state,
@@ -2432,7 +2550,10 @@ fn copy_and_cut_put_the_selection_on_the_clipboard() {
     }
     assert!(state.ops.winder.is_empty());
     assert_eq!(state.clipboard, ClipboardState::default());
-    let files = ClipboardState { has_files: true };
+    let files = ClipboardState {
+        has_files: true,
+        sequence: 0,
+    };
     assert!(reduce(&mut state, Command::ClipboardChanged(files)).is_empty());
     assert_eq!(state.clipboard, files);
     reduce(
@@ -2456,19 +2577,29 @@ fn paste_needs_files_and_a_folder_that_accepts_them() {
     assert!(reduce(&mut state, paste(&work)).is_empty());
     reduce(
         &mut state,
-        Command::ClipboardChanged(ClipboardState { has_files: true }),
+        Command::ClipboardChanged(ClipboardState {
+            has_files: true,
+            sequence: 0,
+        }),
     );
     let (spec, request) = op_submit(&reduce(&mut state, paste(&work)));
     assert_eq!(
         request,
         FileOpRequest {
-            kind: FileOpKind::Paste,
+            kind: FileOpKind::Paste { sequence: 0 },
             items: Vec::new(),
             target: Some(work.clone()),
             origin: origin(Surface::DefaultView),
         }
     );
-    assert!(finish(&mut state, &spec, done(FileOpKind::Paste, Vec::new())).is_empty());
+    assert!(
+        finish(
+            &mut state,
+            &spec,
+            done(FileOpKind::Paste { sequence: 0 }, Vec::new())
+        )
+        .is_empty()
+    );
     // 능력을 모르는 폴더.
     assert!(reduce(&mut state, paste(&at(&["PC", "C:", "other"]))).is_empty());
 
@@ -2479,7 +2610,10 @@ fn paste_needs_files_and_a_folder_that_accepts_them() {
     let (mut state, work) = work_with(refuses);
     reduce(
         &mut state,
-        Command::ClipboardChanged(ClipboardState { has_files: true }),
+        Command::ClipboardChanged(ClipboardState {
+            has_files: true,
+            sequence: 0,
+        }),
     );
     assert!(reduce(&mut state, paste(&work)).is_empty());
 }
@@ -2712,7 +2846,10 @@ fn file_commands_for_an_unknown_pane_are_ignored() {
     let (mut state, work) = work_with(PLAIN_FOLDER);
     reduce(
         &mut state,
-        Command::ClipboardChanged(ClipboardState { has_files: true }),
+        Command::ClipboardChanged(ClipboardState {
+            has_files: true,
+            sequence: 0,
+        }),
     );
     let ghost = PaneId(9);
     let a = in_work("a.txt");
@@ -3069,7 +3206,7 @@ fn search_results_show_in_the_default_view_and_closing_returns() {
         spec.generation,
         TaskOutcome::SearchReady {
             location: results.clone(),
-            indexed: true,
+            source: SearchSource::Indexed,
         },
     ));
     assert!(fx.contains(&Effect::ShowDefaultView(P0, true)));
@@ -3190,4 +3327,168 @@ fn created_items_are_selected_in_the_active_column() {
     rig.settle();
     assert_eq!(rig.folder_ids(), [Some(root), Some(created)]);
     assert_eq!(common::column_invariants(&rig.state), Ok(()));
+}
+
+// ---------- 1.0.3 감사 (이슈 #1 ~ #3): 늦은 결과가 다른 대상에 닿지 않음 ----------
+
+/// 이슈 #1: 붙여넣기 요청은 요청할 때의 클립보드 순번을 가진다.
+#[test]
+fn a_paste_request_names_the_clipboard_content_it_saw() {
+    let (mut state, work) = work_with(PLAIN_FOLDER);
+    let clipboard = |sequence| {
+        Command::ClipboardChanged(ClipboardState {
+            has_files: true,
+            sequence,
+        })
+    };
+    reduce(&mut state, clipboard(41));
+    let paste = Command::PasteRequested(P0, Surface::CommandBar, work);
+    let (_, request) = op_submit(&reduce(&mut state, paste));
+    reduce(&mut state, clipboard(42));
+    assert_eq!(request.kind, FileOpKind::Paste { sequence: 41 });
+}
+
+/// 이슈 #2: 같은 폴더를 보는 다른 탭은 새 폴더 완료의 선택 · 이름 편집을 받지 않는다. 원래 탭에 있으면 1번 받는다.
+#[test]
+fn a_late_new_folder_only_reaches_the_tab_that_asked() {
+    let made = in_work("새 폴더");
+    let created = || done(FileOpKind::NewFolder, vec![in_work("새 폴더")]);
+    let ask = |state: &mut WindowState, work: &Location| {
+        let command = Command::NewFolderRequested(P0, Surface::DefaultView, work.clone());
+        op_submit(&reduce(state, command)).0
+    };
+    let selects = |fx: &[Effect]| {
+        fx.iter()
+            .filter(|e| matches!(e, Effect::SelectItems(..) | Effect::BeginRename(..)))
+            .count()
+    };
+
+    // 복제한 탭 (같은 폴더) 이 활성 · 원래 탭을 닫음 · 새 탭이 다른 폴더.
+    for (close, elsewhere) in [(false, false), (true, false), (false, true)] {
+        let (mut state, work) = work_with(PLAIN_FOLDER);
+        let spec = ask(&mut state, &work);
+        reduce(&mut state, Command::DuplicateTab(0));
+        assert_eq!(state.tabs.current, 1);
+        assert!(state.panes[0].already_at(&work));
+        if close {
+            reduce(&mut state, Command::CloseTab(Some(0)));
+        }
+        if elsewhere {
+            let other = at(&["PC", "C:", "other"]);
+            reduce(&mut state, Command::LocationChanged(P0, other));
+        }
+        let fx = finish(&mut state, &spec, created());
+        assert_eq!(selects(&fx), 0, "{fx:?}");
+        assert!(state.ops.winder.is_empty());
+    }
+
+    // 다른 탭에 다녀온 원래 탭.
+    let (mut state, work) = work_with(PLAIN_FOLDER);
+    let spec = ask(&mut state, &work);
+    reduce(&mut state, Command::DuplicateTab(0));
+    reduce(&mut state, Command::SelectTab(0));
+    assert_eq!(
+        finish(&mut state, &spec, created()),
+        [
+            Effect::SelectItems(P0, vec![made.clone()]),
+            Effect::BeginRename(P0, Surface::DefaultView, made),
+        ]
+    );
+    assert!(finish(&mut state, &spec, created()).is_empty());
+}
+
+fn jump(state: &mut WindowState, pane: PaneId, path: &str) -> TaskSpec {
+    let fx = reduce(state, Command::JumpRequested(pane, path.to_owned()));
+    submit_of(&fx, TaskKey::Pane(pane))
+}
+
+/// 이슈 #3: A 다음 B 를 고르면 어느 쪽 확인이 먼저 끝나도 B 로만 간다.
+#[test]
+fn the_last_quick_jump_wins_in_either_order() {
+    let (a, b) = (at(&["PC", "C:", "a"]), at(&["PC", "C:", "b"]));
+    for a_first in [true, false] {
+        let (mut state, _) = at_work();
+        let first = jump(&mut state, P0, r"C:\a");
+        let second = jump(&mut state, P0, r"C:\b");
+        let mut order = [(&first, &a), (&second, &b)];
+        if !a_first {
+            order.reverse();
+        }
+        let mut moves = Vec::new();
+        for (spec, target) in order {
+            moves.extend(navigations(&finish(
+                &mut state,
+                spec,
+                resolved(target.clone()),
+            )));
+        }
+        assert_eq!(moves, std::slice::from_ref(&b));
+    }
+}
+
+/// 이슈 #3: 확인하는 동안 탭을 바꾸거나 닫으면 이동하지 않고, 분할을 바꾸면 고른 pane 이 이동한다. 뒤이어 한 다른
+/// 이동도 유지된다.
+#[test]
+fn a_slow_quick_jump_never_moves_another_tab_or_pane() {
+    let target = at(&["PC", "C:", "a"]);
+    for close in [false, true] {
+        let (mut state, work) = at_work();
+        let spec = jump(&mut state, P0, r"C:\a");
+        reduce(&mut state, Command::NewTab);
+        if close {
+            reduce(&mut state, Command::CloseTab(Some(0)));
+        }
+        assert!(finish(&mut state, &spec, resolved(target.clone())).is_empty());
+        assert!(state.panes[0].already_at(&work));
+    }
+
+    let (mut state, _) = at_work();
+    reduce(
+        &mut state,
+        Command::SetLayout(winder_core::layout::LayoutKind::TwoColumns),
+    );
+    let spec = jump(&mut state, P0, r"C:\a");
+    let other = PaneId(1);
+    reduce(
+        &mut state,
+        Command::ActivatePane {
+            pane: other,
+            focus: true,
+        },
+    );
+    assert_eq!(
+        finish(&mut state, &spec, resolved(target.clone())),
+        [Effect::Navigate(P0, target.clone())]
+    );
+    assert_eq!(state.active, other);
+
+    let (mut state, _) = at_work();
+    let spec = jump(&mut state, P0, r"C:\a");
+    reduce(
+        &mut state,
+        Command::NavigateRequested(P0, at(&["PC", "C:", "later"])),
+    );
+    assert!(finish(&mut state, &spec, resolved(target)).is_empty());
+}
+
+/// FR-48: 열지 못한 폴더 · 파일로 바뀐 경로는 기록 확인으로 넘긴다 (주소창 편집으로 바꾸지 않음).
+#[test]
+fn a_failed_quick_jump_asks_to_check_the_history() {
+    let file = TaskOutcome::Resolved(ResolvedTarget::File {
+        parent: at(&["PC", "C:", "work"]),
+        item: in_work("a"),
+    });
+    for outcome in [
+        TaskOutcome::Failed(AppError::io("경로에 접근할 수 없습니다")),
+        file,
+    ] {
+        let (mut state, _) = at_work();
+        let spec = jump(&mut state, P0, r"C:\a");
+        assert_eq!(
+            finish(&mut state, &spec, outcome),
+            [Effect::JumpFailed(r"C:\a".to_owned())]
+        );
+        assert_eq!(state.panes[0].address.mode, AddressMode::Display);
+        assert!(banners(&state).is_empty());
+    }
 }

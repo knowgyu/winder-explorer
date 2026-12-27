@@ -210,6 +210,7 @@ fn put_current(state: &mut WindowState, tab: TabSnapshot, fx: &mut Vec<Effect>) 
         if state.panes[index].residency == Residency::Parked {
             split::revive(state, index, fx);
             super::resume_filter(state, index, fx);
+            super::resume_scan(state, index, fx);
         }
     }
     fx.push(Effect::Relayout);
@@ -234,10 +235,14 @@ pub(super) fn new_tab(state: &mut WindowState, fx: &mut Vec<Effect>) {
     let Some(source) = state.active_pane() else {
         return;
     };
-    let mut model = PaneModel::new(PaneId(0), source.location.clone());
+    let mut model = PaneModel::new(PaneId(0), source.location_to_copy());
     model.view.mode = source.view.mode;
     // 위치 표시 (구간 · 편집 문자열) 도 복사: 없으면 새 탭의 주소창 구간 · 사이드바 현재 위치 표시가 다음 이동까지 빈다.
-    model.address.described = source.address.described.clone();
+    model.address.described = source
+        .address
+        .described
+        .clone()
+        .filter(|(at, _)| at.same_place(&model.location));
     let column = model.view.mode == crate::view::ViewMode::Column;
     let current = take_current(state, fx);
     let at = state.tabs.current;

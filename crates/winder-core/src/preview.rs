@@ -213,6 +213,8 @@ pub struct PreviewState {
     pub phase: PreviewPhase,
     /// 지금 대상의 정보 · 썸네일 (작업 결과).
     pub info: Option<PreviewInfo>,
+    /// `info` 를 받은 횟수. 같은 항목을 다시 읽으면 식별자 · 크기가 같아도 그림이 다를 수 있어 화면이 이 값으로 구분한다.
+    pub info_serial: u64,
     /// 세부 정보 결과.
     pub details: Option<DetailsResult>,
     /// 처리기 시간 감시 (로딩 중만).

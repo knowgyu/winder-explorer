@@ -78,7 +78,7 @@ fn merging_takes_the_larger_counts_and_times() {
         .find(|e| same_path(&e.path, "C:\\A"))
         .unwrap();
     assert_eq!((entry.visits, entry.last), (2, NOW + 10));
-    a.remove("C:\\a\\");
+    a.remove("C:\\a\\", NOW);
     assert_eq!(a.entries.len(), 1);
 }
 
@@ -288,4 +288,165 @@ fn command_catalog_uses_live_shortcuts_and_excludes_file_operations() {
             KeyAction::FileKey(_) | KeyAction::MovePane | KeyAction::CloseWindow
         )
     )));
+}
+
+/// 이슈 #5: 제거는 저장 파일 · 다른 창에 남은 사본을 이기고, 제거 뒤의 실제 방문만 다시 남는다.
+#[test]
+fn a_removed_folder_stays_removed_until_it_is_visited_again() {
+    let mut file = JumpIndex::default();
+    file.record("C:\\gone", NOW - 10);
+    file.record("C:\\kept", NOW - 10);
+    let mut other_window = file.clone();
+    other_window.record("C:\\other", NOW - 5);
+
+    let mut mine = file.clone();
+    mine.remove("c:\\GONE\\", NOW);
+    let paths = |index: &JumpIndex| {
+        let mut paths: Vec<String> = index.entries.iter().map(|e| e.path.clone()).collect();
+        paths.sort();
+        paths
+    };
+
+    // 저장 = 파일을 읽어 합친 뒤 다시 씀. 뒤이은 다른 창의 저장도 되살리지 못한다.
+    let save = |file: &JumpIndex, index: &JumpIndex| {
+        let mut merged = JumpIndex::parse(&file.to_text());
+        merged.merge(index, NOW);
+        JumpIndex::parse(&merged.to_text())
+    };
+    let file = save(&file, &mine);
+    assert_eq!(paths(&file), ["C:\\kept"]);
+    let file = save(&file, &other_window);
+    assert_eq!(paths(&file), ["C:\\kept", "C:\\other"]);
+
+    // 같은 초에 다시 만들어 방문해도 남고, 방문 수는 새로 센다.
+    mine.record("C:\\gone", NOW);
+    let file = save(&file, &mine);
+    assert_eq!(paths(&file), ["C:\\gone", "C:\\kept", "C:\\other"]);
+    let back = file.entries.iter().find(|e| e.path == "C:\\gone").unwrap();
+    assert_eq!(back.visits, 1);
+
+    // 제거를 모르던 창이 실제로 다시 방문.
+    let mut fresh = JumpIndex::default();
+    fresh.remove("C:\\kept", NOW + 1);
+    other_window.record("C:\\kept", NOW + 2);
+    let file = save(&save(&file, &fresh), &other_window);
+    assert!(paths(&file).contains(&"C:\\kept".to_owned()));
+}
+
+#[test]
+fn removals_are_bounded() {
+    let mut index = JumpIndex::default();
+    for n in 0..JUMP_LIMIT as u64 + 20 {
+        index.remove(&format!("C:\\d{n}"), NOW + n);
+    }
+    assert_eq!(index.removed.len(), JUMP_LIMIT);
+    assert_eq!(index.removed.iter().map(|r| r.at).min(), Some(NOW + 20));
+}
+
+/// 이슈 #10: 비교용 색인을 써도 모든 쌍을 비교하던 때와 후보 · 순서 · 이름 · 점수가 같다.
+#[test]
+fn candidates_match_the_pairwise_definition() {
+    fn pairwise(
+        index: &JumpIndex,
+        pinned: &[String],
+        known: &[(String, String)],
+        drives: &[String],
+    ) -> Vec<Candidate> {
+        let mut list: Vec<Candidate> = Vec::new();
+        let sources = pinned
+            .iter()
+            .map(|p| {
+                let name = known
+                    .iter()
+                    .find(|(k, _)| same_path(k, p))
+                    .map_or(leaf_name(p), |(_, n)| n);
+                (p.as_str(), name, CandidateKind::Pinned)
+            })
+            .chain(
+                known
+                    .iter()
+                    .map(|(p, n)| (p.as_str(), n.as_str(), CandidateKind::Known)),
+            )
+            .chain(
+                drives
+                    .iter()
+                    .map(|p| (p.as_str(), p.as_str(), CandidateKind::Drive)),
+            )
+            .chain(
+                index
+                    .entries
+                    .iter()
+                    .map(|e| (e.path.as_str(), leaf_name(&e.path), CandidateKind::Recent)),
+            );
+        for (path, name, kind) in sources {
+            if is_jump_path(path) && !list.iter().any(|c| same_path(&c.path, path)) {
+                let score = index
+                    .entries
+                    .iter()
+                    .find(|e| same_path(&e.path, path))
+                    .map_or(0.0, |e| frecency(e.visits, e.last, NOW));
+                list.push(Candidate {
+                    path: path.to_owned(),
+                    name: name.to_owned(),
+                    kind,
+                    frecency: score,
+                });
+            }
+        }
+        list
+    }
+    let text = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let mut index = JumpIndex::default();
+    for (n, path) in [
+        "C:\\",
+        "D:\\작업\\보고서",
+        "\\\\srv\\share",
+        "C:\\Users\\me\\Downloads",
+        "E:\\Work",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for _ in 0..=n {
+            index.record(path, NOW - n as u64 * 3 * DAY);
+        }
+    }
+    let pinned = text(&[
+        "d:\\작업\\보고서\\",
+        "c:\\users\\ME\\downloads",
+        "내 PC",
+        "\\\\SRV\\Share\\",
+        "D:\\작업\\보고서",
+    ]);
+    let known = vec![
+        ("C:\\Users\\me\\Downloads".to_owned(), "다운로드".to_owned()),
+        ("C:\\Users\\me\\Music\\".to_owned(), "음악".to_owned()),
+    ];
+    let drives = text(&["C:\\", "D:\\"]);
+    let found = candidates(&index, &pinned, &known, &drives, NOW);
+    assert_eq!(found, pairwise(&index, &pinned, &known, &drives));
+    assert_eq!(found[1].name, "다운로드");
+    assert!(found.iter().all(|c| c.path != "내 PC"));
+}
+
+/// 함수 시간 기록용 (판정 없음): `cargo test --release -p winder-core --test jump -- --ignored --nocapture`.
+#[test]
+#[ignore = "시간 측정"]
+fn candidate_timing() {
+    for count in [30, 100, 300] {
+        let mut index = JumpIndex::default();
+        for n in 0..count {
+            index.record(&format!("D:\\작업 폴더\\프로젝트 {n}\\보고서 자료"), NOW);
+        }
+        let mut times: Vec<_> = (0..31)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                std::hint::black_box(candidates(&index, &[], &[], &[], NOW));
+                started.elapsed()
+            })
+            .skip(1)
+            .collect();
+        times.sort();
+        println!("{count}: 중앙값 {:?}, p95 {:?}", times[15], times[28]);
+    }
 }

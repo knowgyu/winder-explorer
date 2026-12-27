@@ -265,6 +265,7 @@ pub(super) fn info_finished(state: &mut WindowState, pane: PaneId, outcome: Task
             .is_some_and(|(p, item)| *p == pane && *item == info.item)
     {
         state.preview.info = Some(*info);
+        state.preview.info_serial += 1;
     }
 }
 

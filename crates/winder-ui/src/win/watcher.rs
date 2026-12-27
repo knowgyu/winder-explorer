@@ -30,8 +30,9 @@ use windows::Win32::UI::Shell::{
     ILGetSize, SHCNE_ATTRIBUTES, SHCNE_CREATE, SHCNE_DELETE, SHCNE_DRIVEREMOVED,
     SHCNE_MEDIAREMOVED, SHCNE_MKDIR, SHCNE_RENAMEFOLDER, SHCNE_RENAMEITEM, SHCNE_RMDIR,
     SHCNE_SERVERDISCONNECT, SHCNE_UPDATEDIR, SHCNE_UPDATEITEM, SHCNRF_InterruptLevel,
-    SHCNRF_NewDelivery, SHCNRF_ShellLevel, SHChangeNotification_Lock, SHChangeNotification_Unlock,
-    SHChangeNotifyDeregister, SHChangeNotifyEntry, SHChangeNotifyRegister,
+    SHCNRF_NewDelivery, SHCNRF_RecursiveInterrupt, SHCNRF_ShellLevel, SHChangeNotification_Lock,
+    SHChangeNotification_Unlock, SHChangeNotifyDeregister, SHChangeNotifyEntry,
+    SHChangeNotifyRegister,
 };
 
 /// 셸 변경 알림 메시지 (주 창). 다른 앱 메시지와 겹치지 않게 떨어진 값.
@@ -41,6 +42,9 @@ pub(crate) const WM_APP_SHELL_CHANGE: u32 = windows::Win32::UI::WindowsAndMessag
 /// 주 창은 이 메시지를 `app/column_ui.rs` `on_column_change` 로 넘기기만 한다 (위치 감시 [`WM_APP_SHELL_CHANGE`]
 /// 와 다른 번호: 등록 · 묶음 · 판정이 따로).
 pub(crate) const WM_APP_COLUMN_CHANGE: u32 = WM_APP_SHELL_CHANGE + 1;
+
+/// 이름 검색 결과의 항목 변경 알림 메시지 (주 창, [`ResultsWatch`]).
+pub(crate) const WM_APP_RESULTS_CHANGE: u32 = WM_APP_SHELL_CHANGE + 2;
 
 /// 받는 이벤트 (폴더 수준만, LC-19).
 const EVENTS: u32 = SHCNE_RMDIR.0
@@ -219,6 +223,113 @@ impl Drop for FolderWatch {
 }
 
 fn read_column_locked(wparam: WPARAM, lparam: LPARAM) -> Vec<ItemId> {
+    let Some((kind, first, second)) = read_notification(wparam, lparam) else {
+        return Vec::new();
+    };
+    let mut folders = Vec::new();
+    if kind == SHCNE_UPDATEDIR.0 {
+        folders.extend(first.clone());
+    }
+    for id in [first, second].into_iter().flatten() {
+        if let Some(parent) = id.parent() {
+            folders.push(parent);
+        }
+    }
+    folders.dedup();
+    folders
+}
+
+/// 이름 검색 결과가 받는 이벤트. 만들기 = 지웠다가 같은 이름으로 다시 만드는 저장 방식 · 실행 취소.
+const RESULTS_EVENTS: u32 = SHCNE_CREATE.0
+    | SHCNE_MKDIR.0
+    | SHCNE_DELETE.0
+    | SHCNE_RMDIR.0
+    | SHCNE_RENAMEITEM.0
+    | SHCNE_RENAMEFOLDER.0;
+
+/// 이름 검색 결과를 보이는 동안의 검색 범위 감시 (하위 포함). 셸의 결과 폴더는 지우거나 이름을 바꾼 항목을 스스로
+/// 고치지 않는다 (실측). 버리면 해제.
+#[derive(Debug)]
+pub(crate) struct ResultsWatch {
+    id: u32,
+}
+
+/// 검색 범위 안의 항목 변화 1건.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ItemChange {
+    /// 없어진 항목 (이름 변경 = 옛 항목).
+    pub(crate) gone: Option<ItemId>,
+    /// 생긴 항목 (이름 변경 = 새 항목).
+    pub(crate) made: Option<ItemId>,
+}
+
+impl ResultsWatch {
+    pub(crate) fn register(hwnd: HWND, scope: &ItemId) -> AppResult<Self> {
+        let pidl = Pidl::from_item_id(scope)?;
+        let entry = SHChangeNotifyEntry {
+            pidl: pidl.as_ptr().cast_mut(),
+            fRecursive: true.into(),
+        };
+        // SAFETY: 살아 있는 주 창, 항목 1개 배열 (PIDL 은 호출 동안 유효, 셸이 복사), 새 전달 방식 메시지.
+        let id = unsafe {
+            SHChangeNotifyRegister(
+                hwnd,
+                // 하위 폴더 알림까지 받아야 한다: 빠지면 폴더를 다시 만들 때 삭제만 오고 파일 생성은 오지 않는다 (실측).
+                SHCNRF_ShellLevel
+                    | SHCNRF_InterruptLevel
+                    | SHCNRF_RecursiveInterrupt
+                    | SHCNRF_NewDelivery,
+                RESULTS_EVENTS as i32,
+                WM_APP_RESULTS_CHANGE,
+                1,
+                &entry,
+            )
+        };
+        if id == 0 {
+            return Err(AppError::io(
+                "검색 결과 변경 알림 등록 (SHChangeNotifyRegister) 실패",
+            ));
+        }
+        Ok(Self { id })
+    }
+
+    /// 알림 메시지 1건 (읽기 실패 · 패닉 = `None`).
+    pub(crate) fn read(wparam: WPARAM, lparam: LPARAM) -> Option<ItemChange> {
+        catch_panic("ResultsWatch::read", || {
+            let (kind, first, second) = read_notification(wparam, lparam)?;
+            Some(match kind {
+                k if k == SHCNE_CREATE.0 || k == SHCNE_MKDIR.0 => ItemChange {
+                    gone: None,
+                    made: first,
+                },
+                k if k == SHCNE_DELETE.0 || k == SHCNE_RMDIR.0 => ItemChange {
+                    gone: first,
+                    made: None,
+                },
+                k if k == SHCNE_RENAMEITEM.0 || k == SHCNE_RENAMEFOLDER.0 => ItemChange {
+                    gone: first,
+                    made: second,
+                },
+                _ => return None,
+            })
+        })
+        .ok()
+        .flatten()
+    }
+}
+
+impl Drop for ResultsWatch {
+    fn drop(&mut self) {
+        // SAFETY: 등록 때 받은 번호로 1번 해제한다.
+        let _ = unsafe { SHChangeNotifyDeregister(self.id) };
+    }
+}
+
+/// 알림의 종류와 PIDL 2개. 잠금 구간 = PIDL 복사만.
+fn read_notification(
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> Option<(u32, Option<ItemId>, Option<ItemId>)> {
     let mut pidls: *mut *mut ITEMIDLIST = std::ptr::null_mut();
     let mut event = 0i32;
     // SAFETY: 새 전달 방식 알림의 wParam (잠금 핸들) · lParam (프로세스 ID) 을 그대로 넘기고, 결과는 지역 변수로.
@@ -231,7 +342,7 @@ fn read_column_locked(wparam: WPARAM, lparam: LPARAM) -> Vec<ItemId> {
         )
     };
     if lock.is_invalid() {
-        return Vec::new();
+        return None;
     }
     let (first, second) = if pidls.is_null() {
         (None, None)
@@ -241,16 +352,5 @@ fn read_column_locked(wparam: WPARAM, lparam: LPARAM) -> Vec<ItemId> {
     };
     // SAFETY: 위 Lock 이 돌려준 잠금을 바로 푼다.
     let _ = unsafe { SHChangeNotification_Unlock(lock) };
-    let kind = event as u32 & EVENT_KIND_MASK;
-    let mut folders = Vec::new();
-    if kind == SHCNE_UPDATEDIR.0 {
-        folders.extend(first.clone());
-    }
-    for id in [first, second].into_iter().flatten() {
-        if let Some(parent) = id.parent() {
-            folders.push(parent);
-        }
-    }
-    folders.dedup();
-    folders
+    Some((event as u32 & EVENT_KIND_MASK, first, second))
 }

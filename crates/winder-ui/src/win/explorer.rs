@@ -35,6 +35,7 @@
 //!   (큰 선택도 UI 스레드 메시지 1개당 기한 안, `app/preview_ui.rs`)
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -42,6 +43,8 @@ use std::time::{Duration, Instant};
 
 use winder_core::error::AppResult;
 use winder_core::filter::{FilterSet, name_matches};
+use winder_core::state::ResultsChange;
+use winder_core::strings::{StrKey, text};
 use winder_core::task::{Item, ItemId, ItemKind, Location, PaneId};
 use winder_core::view::{GroupSpec, SortKey, SortSpec, ViewMode, ViewState};
 use winder_shell::boundary::{ShellResultExt, guard, guard_callback};
@@ -72,15 +75,15 @@ use windows::Win32::UI::Shell::{
     DShellFolderViewEvents, DShellFolderViewEvents_Impl, EBO_NOBORDER, EBO_NOPERSISTVIEWSTATE,
     ExplorerBrowser, FOLDERID_ComputerFolder, FOLDERSETTINGS, FOLDERVIEWMODE, FVM_CONTENT,
     FVM_DETAILS, FVM_ICON, FVM_LIST, FVM_SMALLICON, FVM_THUMBNAIL, FVM_THUMBSTRIP, FVM_TILE,
-    IColumnManager, ICommDlgBrowser, ICommDlgBrowser_Impl, ICommDlgBrowser2, ICommDlgBrowser2_Impl,
-    IExplorerBrowser, IExplorerBrowserEvents, IExplorerBrowserEvents_Impl, IFolderFilter,
-    IFolderFilter_Impl, IFolderFilterSite, IFolderView, IFolderView2, IInputObject, ILFindLastID,
-    ILGetSize, ILIsEqual, IShellFolder, IShellItemArray, IShellView, SBSP_ABSOLUTE,
-    SHGDN_FORPARSING, SHGDN_INFOLDER, SHGDN_NORMAL, SHGDNF, SHGetIDListFromObject,
-    SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, SORT_ASCENDING,
-    SORT_DESCENDING, SORTCOLUMN, SVGIO_ALLVIEW, SVGIO_BACKGROUND, SVGIO_FLAG_VIEWORDER,
-    SVGIO_SELECTION, SVSI_DESELECTOTHERS, SVSI_EDIT, SVSI_ENSUREVISIBLE, SVSI_FOCUSED, SVSI_SELECT,
-    SVUIA_ACTIVATE_FOCUS, StrRetToStrW,
+    FVST_EMPTYTEXT, IColumnManager, ICommDlgBrowser, ICommDlgBrowser_Impl, ICommDlgBrowser2,
+    ICommDlgBrowser2_Impl, IExplorerBrowser, IExplorerBrowserEvents, IExplorerBrowserEvents_Impl,
+    IFolderFilter, IFolderFilter_Impl, IFolderFilterSite, IFolderView, IFolderView2, IInputObject,
+    ILFindLastID, ILGetSize, ILIsEqual, IResultsFolder, IShellFolder, IShellFolderView,
+    IShellItemArray, IShellView, SBSP_ABSOLUTE, SHGDN_FORPARSING, SHGDN_INFOLDER, SHGDN_NORMAL,
+    SHGDNF, SHGetIDListFromObject, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY,
+    SIGDN_PARENTRELATIVEPARSING, SORT_ASCENDING, SORT_DESCENDING, SORTCOLUMN, SVGIO_ALLVIEW,
+    SVGIO_BACKGROUND, SVGIO_FLAG_VIEWORDER, SVGIO_SELECTION, SVSI_DESELECTOTHERS, SVSI_EDIT,
+    SVSI_ENSUREVISIBLE, SVSI_FOCUSED, SVSI_SELECT, SVUIA_ACTIVATE_FOCUS, StrRetToStrW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, GA_PARENT, GWL_STYLE, GetAncestor, GetClassNameW, GetParent, GetScrollInfo,
@@ -93,6 +96,7 @@ use windows::core::{
 
 use super::app::folder_measure;
 use super::app::ops::OpsEvent;
+use super::watcher::{ItemChange, ResultsWatch};
 use super::{BrowserEvent, Sender, UiEvent, rect_to_win};
 use crate::geometry::Rect;
 use crate::nav::{BrowserSerial, merge_read_back};
@@ -214,6 +218,12 @@ unsafe fn take_co_text(text: PWSTR) -> String {
 
 // ---------- 보기 상태 ↔ 기본 보기 (BR-N-19 ~ 22) ----------
 
+/// 검색 순위 (`PKEY_Search_Rank`, [`sort_by_arrival`]).
+const PKEY_SEARCH_RANK: PROPERTYKEY = PROPERTYKEY {
+    fmtid: GUID::from_u128(0x49691c90_7e17_101a_a91c_08002b2ecda9),
+    pid: 3,
+};
+
 /// 그룹 없음 (`PKEY_Null`).
 const PKEY_NULL: PROPERTYKEY = PROPERTYKEY {
     fmtid: GUID::zeroed(),
@@ -279,8 +289,47 @@ fn folder_columns(view: &IFolderView2) -> Option<Vec<PROPERTYKEY>> {
     Some(keys)
 }
 
-/// pane 값을 지금 폴더 보기에 적용하고 실제 적용값 (열이 없어 대체한 값 포함, BR-N-20) 을 돌려준다.
-fn apply_view_state(view: &IFolderView2, wanted: &ViewState) -> ViewState {
+/// 폴더 보기의 첫 정렬 기준.
+fn view_sort(view: &IFolderView2) -> Option<(PROPERTYKEY, bool)> {
+    // SAFETY: 살아 있는 폴더 보기.
+    let count = unsafe { view.GetSortColumnCount() }.ok()?;
+    let mut columns = vec![SORTCOLUMN::default(); usize::try_from(count).ok()?];
+    // SAFETY: 정렬 열 수만큼의 지역 배열.
+    unsafe { view.GetSortColumns(&mut columns) }.ok()?;
+    let first = columns.first()?;
+    Some((first.propkey, first.direction == SORT_DESCENDING))
+}
+
+/// 찾은 순서 = 셸 결과 폴더의 처음 정렬 (검색 순위). 결과에 값이 없어 더한 순서대로 보이고, 열이 없어 정렬 표시도
+/// 없다 (`PKEY_NULL` 은 셸이 거절, 실측).
+fn sort_by_arrival(view: &IFolderView2) {
+    let rank = SORTCOLUMN {
+        propkey: PKEY_SEARCH_RANK,
+        direction: SORT_DESCENDING,
+    };
+    // SAFETY: 살아 있는 폴더 보기, 정렬 기준 1개 (지역 배열).
+    let _ = unsafe { view.SetSortColumns(&[rank]) };
+}
+
+fn sorted_by_arrival(view: &IFolderView2) -> bool {
+    view_sort(view).is_some_and(|(key, _)| key == PKEY_SEARCH_RANK)
+}
+
+/// 정렬 기준 적용 (지금과 같은 기준이면 셸이 아무것도 하지 않음).
+fn apply_sort(view: &IFolderView2, sort: &SortSpec) {
+    if let Some(propkey) = property_key(&sort.key) {
+        let direction = if sort.descending {
+            SORT_DESCENDING
+        } else {
+            SORT_ASCENDING
+        };
+        // SAFETY: 살아 있는 폴더 보기, 정렬 기준 1개 (지역 배열).
+        let _ = unsafe { view.SetSortColumns(&[SORTCOLUMN { propkey, direction }]) };
+    }
+}
+
+/// pane 값을 지금 폴더 보기에 적용하고 (`sort` = 정렬도) 실제 적용값 (열이 없어 대체한 값 포함, BR-N-20) 을 돌려준다.
+fn apply_view_state(view: &IFolderView2, wanted: &ViewState, sort: bool) -> ViewState {
     // 열 목록은 이름 밖의 기준이 있을 때만 읽는다 (모든 열 나열은 비쌈).
     let columns = OnceCell::new();
     let effective = wanted.for_folder(|key| {
@@ -297,14 +346,8 @@ fn apply_view_state(view: &IFolderView2, wanted: &ViewState) -> ViewState {
     let (mode, size) = mode_to_shell(effective.mode);
     // SAFETY: 살아 있는 폴더 보기, 문서화된 보기 모드 값.
     let _ = unsafe { view.SetViewModeAndIconSize(mode, size) };
-    if let Some(propkey) = property_key(&effective.sort.key) {
-        let direction = if effective.sort.descending {
-            SORT_DESCENDING
-        } else {
-            SORT_ASCENDING
-        };
-        // SAFETY: 살아 있는 폴더 보기, 정렬 기준 1개 (지역 배열).
-        let _ = unsafe { view.SetSortColumns(&[SORTCOLUMN { propkey, direction }]) };
+    if sort {
+        apply_sort(view, &effective.sort);
     }
     let group = effective
         .group
@@ -322,24 +365,14 @@ fn read_view_state(view: &IFolderView2) -> Option<ViewState> {
     let mut size = 0i32;
     // SAFETY: 살아 있는 폴더 보기, out 은 지역 변수.
     unsafe { view.GetViewModeAndIconSize(&mut mode, &mut size) }.ok()?;
-    // SAFETY: 살아 있는 폴더 보기.
-    let count = unsafe { view.GetSortColumnCount() }.unwrap_or(0);
-    let sort = if count > 0 {
-        let mut columns = vec![SORTCOLUMN::default(); count as usize];
-        // SAFETY: 정렬 열 수만큼의 지역 배열.
-        unsafe { view.GetSortColumns(&mut columns) }
-            .ok()
-            .and_then(|()| {
-                let first = columns.first()?;
-                Some(SortSpec {
-                    key: SortKey::new(property_name(&first.propkey)?),
-                    descending: first.direction == SORT_DESCENDING,
-                })
+    let sort = view_sort(view)
+        .and_then(|(key, descending)| {
+            Some(SortSpec {
+                key: SortKey::new(property_name(&key)?),
+                descending,
             })
-            .unwrap_or_default()
-    } else {
-        SortSpec::default()
-    };
+        })
+        .unwrap_or_default();
     let mut key = PKEY_NULL;
     let mut ascending = BOOL(1);
     // SAFETY: 살아 있는 폴더 보기, out 은 지역 변수.
@@ -379,6 +412,36 @@ struct ViewLink {
     marks: RefCell<Option<ViewMarks>>,
     /// 되살렸지만 아직 확인하지 않은 스크롤 (처음 해 본 때).
     scroll: RefCell<Option<(Vec<BarMark>, Instant)>>,
+    /// 필터를 바꾸느라 비우고 다시 채우는 중인 폴더 보기 ([`ExplorerHost::empty_for_refill`]).
+    refill: RefCell<Option<Refill>>,
+    /// 다 찾은 이름 검색 결과의 정렬을 맞출 차례 (`Some(false)` = 찾은 순서로 둠).
+    sort_due: Cell<Option<bool>>,
+    /// 이름 검색 결과 화면의 항목.
+    listed: RefCell<Listed>,
+}
+
+/// 이름 검색 결과 화면의 항목과 그 범위의 변경 알림. 경로는 소문자.
+#[derive(Default)]
+struct Listed {
+    items: HashMap<String, ItemId>,
+    /// 지워져서 뺀 항목. 같은 이름으로 다시 생기면 되돌린다.
+    dropped: HashSet<String>,
+    watch: Option<ResultsWatch>,
+}
+
+/// 결과 항목을 찾는 이름 (파일을 열지 않고 PIDL 의 글자만 읽음).
+fn listed_key(id: &ItemId) -> Option<String> {
+    let path = Pidl::from_item_id(id).ok()?.file_system_path()?;
+    Some(path.to_lowercase())
+}
+
+/// 비운 때부터 다시 채운 열거가 끝날 때까지.
+struct Refill {
+    view: IShellView,
+    /// 비우기 전 선택 · 초점.
+    marks: ViewMarks,
+    /// 비웠고 새로 고침은 아직.
+    emptied: bool,
 }
 
 /// 되살릴 막대를 기다리는 시간.
@@ -449,7 +512,12 @@ impl ViewLink {
         self.pending_ops.borrow_mut().take();
         let wanted = self.wanted.borrow().clone();
         if let Ok(folder_view) = view.cast::<IFolderView2>() {
-            let applied = apply_view_state(&folder_view, &wanted);
+            // 이름 검색 결과 화면은 처음에 찾은 순서다. 여기서 정렬을 바꾸면 곧 더할 항목을 셸이 잃는다 (실측).
+            // SAFETY: 살아 있는 폴더 보기의 폴더.
+            let results = unsafe { folder_view.GetFolder::<IResultsFolder>() }.is_ok();
+            let applied = apply_view_state(&folder_view, &wanted, !results);
+            self.sort_due.set(None);
+            self.listed.take();
             *self.applied.borrow_mut() = Some(applied);
         }
         // SAFETY: 살아 있는 폴더 보기의 자동화 개체 (배경) → 연결점 → 이벤트 수신 연결.
@@ -655,6 +723,42 @@ struct FilterSpec {
     set: Option<FilterSet>,
 }
 
+impl FilterSpec {
+    /// 필터를 적용한 폴더의 항목이 보이는지.
+    fn passes(&self, folder: &IShellFolder, pidlitem: *const ITEMIDLIST) -> bool {
+        // LC-16: 계산 때 본 항목이면 집합 조회만 (이름을 묻지 않음), 처음 보는 항목만 직접 판정.
+        if let Some(set) = &self.set
+            && let Some(pass) = child_segment(pidlitem).and_then(|key| set.lookup(key))
+        {
+            return pass;
+        }
+        // 비교 이름 = 확장자 포함 파일 이름, 경로 문자가 든 파싱 이름 (가상 항목) 이면 표시 이름 (BR-N-27).
+        let file_name = child_name(
+            folder,
+            pidlitem,
+            SHGDNF(SHGDN_INFOLDER.0 | SHGDN_FORPARSING.0),
+        )
+        .filter(|name| !name.is_empty() && !name.contains(['\\', '/', ':']));
+        let name = match &file_name {
+            Some(_) => String::new(),
+            None => child_name(folder, pidlitem, SHGDNF(SHGDN_INFOLDER.0 | SHGDN_NORMAL.0))
+                .unwrap_or_default(),
+        };
+        let item = Item {
+            id: ItemId::desktop(),
+            name,
+            is_folder: false,
+            icon: None,
+            file_name,
+            size: None,
+            modified: None,
+            type_text: None,
+            kind: ItemKind::from_folder_flag(false),
+        };
+        name_matches(&item, &self.text)
+    }
+}
+
 /// 셸 폴더 필터 (`IFolderFilter`). 기본 보기가 열거 스레드에서 부를 수 있어 `Send + Sync` (잠금 · 복사만).
 #[implement(IFolderFilter)]
 struct NameFilter {
@@ -684,36 +788,7 @@ impl NameFilter {
         {
             return Ok(());
         }
-        // LC-16: 계산 때 본 항목이면 집합 조회만 (이름을 묻지 않음), 처음 보는 항목만 직접 판정.
-        if let Some(set) = &spec.set
-            && let Some(pass) = child_segment(pidlitem).and_then(|key| set.lookup(key))
-        {
-            return if pass { Ok(()) } else { Err(not_handled()) };
-        }
-        // 비교 이름 = 확장자 포함 파일 이름, 경로 문자가 든 파싱 이름 (가상 항목) 이면 표시 이름 (BR-N-27).
-        let file_name = child_name(
-            folder,
-            pidlitem,
-            SHGDNF(SHGDN_INFOLDER.0 | SHGDN_FORPARSING.0),
-        )
-        .filter(|name| !name.is_empty() && !name.contains(['\\', '/', ':']));
-        let name = match &file_name {
-            Some(_) => String::new(),
-            None => child_name(folder, pidlitem, SHGDNF(SHGDN_INFOLDER.0 | SHGDN_NORMAL.0))
-                .unwrap_or_default(),
-        };
-        let item = Item {
-            id: ItemId::desktop(),
-            name,
-            is_folder: false,
-            icon: None,
-            file_name,
-            size: None,
-            modified: None,
-            type_text: None,
-            kind: ItemKind::from_folder_flag(false),
-        };
-        if name_matches(&item, &spec.text) {
+        if spec.passes(folder, pidlitem) {
             Ok(())
         } else {
             Err(not_handled())
@@ -1077,6 +1152,9 @@ impl ExplorerHost {
                 pending_ops: RefCell::new(None),
                 marks: RefCell::new(None),
                 scroll: RefCell::new(None),
+                refill: RefCell::new(None),
+                sort_due: Cell::new(None),
+                listed: RefCell::new(Listed::default()),
             });
             register_link(pane, serial, &link);
             let events = ComObject::new(BrowserEvents {
@@ -1400,7 +1478,7 @@ impl ExplorerHost {
         let _ = unsafe { self.browser.SetFolderSettings(&settings) };
         // SAFETY: 살아 있는 보기의 지금 폴더 보기.
         if let Ok(folder_view) = unsafe { self.browser.GetCurrentView::<IFolderView2>() } {
-            let applied = apply_view_state(&folder_view, view);
+            let applied = apply_view_state(&folder_view, view, true);
             *self.link.applied.borrow_mut() = Some(applied);
         }
     }
@@ -1410,8 +1488,12 @@ impl ExplorerHost {
     pub(crate) fn read_back(&self) -> Option<ViewState> {
         // SAFETY: 살아 있는 보기의 지금 폴더 보기.
         let folder_view = unsafe { self.browser.GetCurrentView::<IFolderView2>() }.ok()?;
-        let read = read_view_state(&folder_view)?;
+        let mut read = read_view_state(&folder_view)?;
         let applied = self.link.applied.borrow().clone()?;
+        if sorted_by_arrival(&folder_view) {
+            // 우리가 잠시 푼 정렬이지 사용자가 바꾼 것이 아니다.
+            read.sort = applied.sort.clone();
+        }
         if read == applied {
             return None;
         }
@@ -1469,8 +1551,83 @@ impl ExplorerHost {
         }
     }
 
+    /// 다시 채우기 전에 항목만 비운다. 이어지는 [`Self::refresh`] 가 이전 항목 화면을 걷는 시간을 덜어 준다. 비우면
+    /// 풀리는 선택은 다시 채운 뒤 되살린다. `false` = 이 보기에서 할 수 없음 (바로 새로 고침).
+    pub(crate) fn empty_for_refill(&self) -> bool {
+        // SAFETY: 살아 있는 보기의 지금 폴더 보기.
+        let Ok(view) = (unsafe { self.browser.GetCurrentView::<IShellView>() }) else {
+            return false;
+        };
+        let Ok(items) = view.cast::<IShellFolderView>() else {
+            return false;
+        };
+        // 앞 글자의 열거가 아직 끝나지 않았으면 그때 기억한 선택을 이어 쓴다.
+        let kept = self.link.refill.borrow_mut().take();
+        let marks = match kept.filter(|refill| refill.view == view) {
+            Some(refill) => refill.marks,
+            None => {
+                let Some(marks) = self.marks() else {
+                    return false;
+                };
+                ViewMarks {
+                    bars: Vec::new(),
+                    ..marks
+                }
+            }
+        };
+        // SAFETY: 살아 있는 폴더 보기, null = 모든 항목을 화면 목록에서 뺀다 (파일은 그대로).
+        if unsafe { items.RemoveObject(None) }.is_err() {
+            return false;
+        }
+        *self.link.refill.borrow_mut() = Some(Refill {
+            view,
+            marks,
+            emptied: true,
+        });
+        true
+    }
+
+    /// 비운 채 다시 채우기를 기다리는지. 그사이 다른 폴더 보기로 바뀌었으면 거짓.
+    pub(crate) fn is_emptied(&self) -> bool {
+        self.link.refill.borrow().as_ref().is_some_and(|refill| {
+            // SAFETY: 살아 있는 보기의 지금 폴더 보기 (비교만).
+            refill.emptied
+                && unsafe { self.browser.GetCurrentView() }.is_ok_and(|now| refill.view == now)
+        })
+    }
+
+    /// 다시 채운 뒤 비우기 전 선택을 되살린다. 셸은 보기에 없는 항목의 선택을 기억했다가 나중에 나타나면 고르므로 새
+    /// 필터가 가린 항목은 넘기지 않는다 (필터를 지울 때 사용자가 새로 고른 항목에 더해지지 않게).
+    fn restore_refilled(&self, mut refill: Refill) {
+        // SAFETY: 살아 있는 보기의 지금 폴더 보기 (비교만).
+        if !unsafe { self.browser.GetCurrentView() }.is_ok_and(|now| refill.view == now) {
+            return;
+        }
+        if let Some(spec) = self.filter.active_spec() {
+            // SAFETY: 살아 있는 폴더 보기의 폴더.
+            let folder = refill
+                .view
+                .cast::<IFolderView>()
+                .and_then(|view| unsafe { view.GetFolder::<IShellFolder>() });
+            let Ok(folder) = folder else {
+                return;
+            };
+            let shown = |id: &ItemId| {
+                // SAFETY: 소유한 PIDL 의 마지막 구간 (호출 동안 유효).
+                Pidl::from_item_id(id)
+                    .is_ok_and(|pidl| spec.passes(&folder, unsafe { ILFindLastID(pidl.as_ptr()) }))
+            };
+            refill.marks.selected.retain(shown);
+            refill.marks.focused = refill.marks.focused.filter(shown);
+        }
+        self.apply_marks(&refill.marks);
+    }
+
     /// 같은 위치 다시 열거 (`Effect::RefreshView`, BR-N-50 · 필터 변경).
     pub(crate) fn refresh(&self) -> AppResult<()> {
+        if let Some(refill) = self.link.refill.borrow_mut().as_mut() {
+            refill.emptied = false;
+        }
         // SAFETY: 살아 있는 보기의 지금 폴더 보기를 다시 채운다.
         unsafe {
             let view: IShellView = self
@@ -1479,6 +1636,131 @@ impl ExplorerHost {
                 .or_shell("기본 보기 지금 보기")?;
             view.Refresh().or_shell("기본 보기 새로 고침")
         }
+    }
+
+    /// 이름 검색 결과 화면의 항목을 바꾼다 (`Effect::Results`). 결과 폴더가 아닌 보기 (떠나는 중) 면 아무것도 안 함.
+    /// `hwnd` = 변경 알림을 받을 주 창.
+    pub(crate) fn change_results(&self, hwnd: HWND, change: &ResultsChange) {
+        // SAFETY: 살아 있는 보기의 지금 폴더 보기와 그 폴더.
+        let Ok(view) = (unsafe { self.browser.GetCurrentView::<IFolderView2>() }) else {
+            return;
+        };
+        // SAFETY: 같은 이유.
+        let Ok(results) = (unsafe { view.GetFolder::<IResultsFolder>() }) else {
+            return;
+        };
+        let note = |key| {
+            // SAFETY: NUL 로 끝나는 글자 (호출 동안 유효).
+            let _ = unsafe { view.SetText(FVST_EMPTYTEXT, &HSTRING::from(text(key))) };
+        };
+        match change {
+            ResultsChange::Clear(scope) => {
+                // SAFETY: 살아 있는 결과 폴더의 항목을 목록에서만 뺀다 (파일은 그대로).
+                let _ = unsafe { results.RemoveAll() };
+                note(StrKey::ResultsSearching);
+                let watch = scope.item_id().and_then(|folder| {
+                    ResultsWatch::register(hwnd, folder)
+                        .inspect_err(|error| log_debug!("{error}"))
+                        .ok()
+                });
+                *self.link.listed.borrow_mut() = Listed {
+                    watch,
+                    ..Listed::default()
+                };
+                self.link.sort_due.set(None);
+            }
+            ResultsChange::Add(items) => {
+                for pidl in items.iter().filter_map(|id| Pidl::from_item_id(id).ok()) {
+                    // SAFETY: 소유한 올바른 절대 PIDL (호출 동안 유효), 결과 PIDL 은 받지 않음.
+                    let _ = unsafe { results.AddIDList(pidl.as_ptr(), None) };
+                }
+                let keyed = items
+                    .iter()
+                    .filter_map(|id| Some((listed_key(id)?, id.clone())));
+                self.link.listed.borrow_mut().items.extend(keyed);
+            }
+            ResultsChange::Done { sort } => {
+                note(StrKey::ResultsEmpty);
+                self.link.sort_due.set(Some(*sort));
+            }
+        }
+    }
+
+    /// 이름 검색 결과에 있는 항목이 지워지거나 이름이 바뀌면 목록도 고친다. 반환 = 목록이 바뀜.
+    pub(crate) fn update_results(&self, change: &ItemChange) -> bool {
+        let gone_key = change.gone.as_ref().and_then(listed_key);
+        let made_key = change.made.as_ref().and_then(listed_key);
+        let mut removed = Vec::new();
+        let add = {
+            let mut listed = self.link.listed.borrow_mut();
+            if listed.watch.is_none() {
+                return false;
+            }
+            let was_listed = gone_key
+                .as_ref()
+                .is_some_and(|key| listed.items.contains_key(key));
+            if let Some(key) = &gone_key {
+                let inside = format!("{key}\\");
+                let keys: Vec<String> = listed
+                    .items
+                    .keys()
+                    .filter(|k| *k == key || k.starts_with(&inside))
+                    .cloned()
+                    .collect();
+                for key in keys {
+                    removed.extend(listed.items.remove(&key));
+                    listed.dropped.insert(key);
+                }
+            }
+            made_key.zip(change.made.clone()).filter(|(key, id)| {
+                let back = listed.dropped.remove(key);
+                (was_listed || back) && listed.items.insert(key.clone(), id.clone()).is_none()
+            })
+        };
+        if removed.is_empty() && add.is_none() {
+            return false;
+        }
+        // SAFETY: 살아 있는 보기의 지금 폴더 보기와 그 폴더.
+        let Ok(results) = (unsafe {
+            self.browser
+                .GetCurrentView::<IFolderView2>()
+                .and_then(|view| view.GetFolder::<IResultsFolder>())
+        }) else {
+            return false;
+        };
+        for pidl in removed.iter().filter_map(|id| Pidl::from_item_id(id).ok()) {
+            // SAFETY: 더할 때와 같은 절대 PIDL (알림의 PIDL 은 셸이 거절, 실측). 목록에서만 빠진다.
+            let _ = unsafe { results.RemoveIDList(pidl.as_ptr()) };
+        }
+        if let Some(pidl) = add.and_then(|(_, id)| Pidl::from_item_id(&id).ok()) {
+            // SAFETY: 소유한 올바른 절대 PIDL (호출 동안 유효), 결과 PIDL 은 받지 않음.
+            let _ = unsafe { results.AddIDList(pidl.as_ptr(), None) };
+        }
+        true
+    }
+
+    /// 다 찾은 결과의 정렬을 맞춘다 ([`Self::change_results`] 뒤 타이머에서). 반환 = 한 번 더 불러야 함.
+    pub(crate) fn sort_results(&self) -> bool {
+        let Some(sort) = self.link.sort_due.get() else {
+            return false;
+        };
+        if !self.link.enum_done.get() {
+            return true;
+        }
+        // SAFETY: 살아 있는 보기의 지금 폴더 보기.
+        let Ok(view) = (unsafe { self.browser.GetCurrentView::<IFolderView2>() }) else {
+            return false;
+        };
+        if !sorted_by_arrival(&view) {
+            // 같은 화면에서 다시 찾았거나 찾는 동안 사용자가 정렬함: 셸은 같은 기준을 무시하므로 먼저 푼다.
+            sort_by_arrival(&view);
+            return true;
+        }
+        self.link.sort_due.set(None);
+        if sort {
+            apply_sort(&view, &self.link.wanted.borrow().sort);
+        }
+        false
     }
 
     /// 항목 선택 (`Effect::SelectItem`, BR-N-04): 지금 선택해 보고, 열거가 아직이면 끝날 때 다시 한다.
@@ -1510,6 +1792,11 @@ impl ExplorerHost {
         let marks = self.link.marks.borrow_mut().take();
         if let Some(marks) = marks {
             self.apply_marks(&marks);
+        }
+        // 비워 두고 새로 고침을 기다리는 동안 온 이전 열거의 끝은 넘긴다.
+        let refilled = self.link.refill.borrow_mut().take_if(|r| !r.emptied);
+        if let Some(refill) = refilled {
+            self.restore_refilled(refill);
         }
         let pending = self.link.pending_select.borrow_mut().take();
         if let Some(id) = pending {

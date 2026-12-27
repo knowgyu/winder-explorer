@@ -55,6 +55,8 @@ pub(crate) struct SearchView {
     shown: String,
     /// 검색 결과 화면 · 준비 중.
     searching: bool,
+    /// 이름 검색이 진행 중.
+    scanning: bool,
 }
 
 impl SearchView {
@@ -66,7 +68,11 @@ impl SearchView {
             | winder_core::search::SearchState::Showing { spec, .. } => spec.query.clone(),
             winder_core::search::SearchState::None => pane.filter.text.clone(),
         };
-        Self { shown, searching }
+        Self {
+            shown,
+            searching,
+            scanning: pane.is_scanning(),
+        }
     }
 }
 
@@ -191,8 +197,13 @@ impl SearchBox {
                 true
             }
             vk::ESCAPE => {
-                let searching = self.st.borrow().view.searching;
-                if searching {
+                let (searching, scanning) = {
+                    let st = self.st.borrow();
+                    (st.view.searching, st.view.scanning)
+                };
+                if scanning {
+                    app::dispatch(inner, Command::StopLoading(self.pane));
+                } else if searching {
                     self.stop_timer();
                     app::dispatch(inner, Command::SearchClosed(self.pane));
                 } else if !window_text(self.edit).is_empty() {

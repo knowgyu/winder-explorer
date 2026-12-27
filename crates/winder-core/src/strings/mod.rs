@@ -116,6 +116,16 @@ StatusSelected = 1,
 StatusFiltered = 2,
 /// {0} = 검색 결과 수.
 StatusSearchResults = 1,
+/// 이름 검색 중: {0} = 찾은 수.
+StatusScanning = 1,
+/// 이름 검색 중지: {0} = 찾은 수.
+StatusScanStopped = 1,
+/// 이름 검색 상한: {0} = 보이는 수.
+StatusScanLimited = 1,
+/// 이름 검색 결과 화면이 빈 동안: 찾는 중.
+ResultsSearching = 0,
+/// 이름 검색 결과 없음.
+ResultsEmpty = 0,
 /// 새로 고침 직후 잠깐 (FR-62).
 StatusRefreshed = 0,
 
@@ -578,6 +588,8 @@ JumpFull = 0,
 QuickJumpEmpty = 0,
 /// 빠른 이동: 없어진 폴더 (경로).
 QuickJumpMissing = 1,
+/// 빠른 이동: 지금 연결할 수 없는 폴더 (경로).
+QuickJumpUnreachable = 1,
 /// 동작 이름: 새 탭 (U15 FR-51).
 ActionNewTab = 0,
 /// 동작 이름: 탭 닫기.

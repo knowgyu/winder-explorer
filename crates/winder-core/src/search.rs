@@ -3,6 +3,7 @@
 //! 검색 결과 위치 만들기 (검색어 해석 · 색인 범위 확인) 는 `winder-shell` 작업 스레드 (LC-18), 결과 채우기는
 //! 기본 보기가 한다. 여기는 pane 의 검색 단계만 표현한다.
 
+use crate::path::fold_case;
 use crate::task::Location;
 
 /// 검색 1건 (기록 · 다시 실행 단위).
@@ -14,6 +15,113 @@ pub struct SearchSpec {
     pub scope: Location,
 }
 
+/// 결과를 찾는 방법 (BR-N-33).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SearchSource {
+    /// Windows 색인.
+    Indexed,
+    /// 색인이 없는데 이름만으로 판정할 수 없는 검색어 ([`NameQuery::parse`] = `None`): Windows 가 직접 훑음 (느림 안내).
+    Unindexed,
+    /// 색인이 없는 폴더의 이름 검색: Winder 가 폴더 목록만 읽는다 (파일은 열지 않음).
+    Names,
+}
+
+/// 이름 검색어: 띄어쓴 낱말을 모두 만족하는 이름. `"..."` = 띄어쓰기 포함 한 낱말, `*` `?` 가 있는 낱말 = 이름
+/// 전체와 맞춤, 그 밖 = 포함.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameQuery {
+    words: Vec<String>,
+}
+
+impl NameQuery {
+    /// 이름만으로 판정할 수 없는 검색어 (`kind:`, `size:>1MB` 처럼 파일 이름에 쓸 수 없는 글자가 있음) · 빈 검색어 =
+    /// `None`.
+    pub fn parse(query: &str) -> Option<Self> {
+        if query.contains([':', '<', '>', '|', '/', '\\']) {
+            return None;
+        }
+        let mut words = Vec::new();
+        // 따옴표로 나누면 홀수 번째 조각이 따옴표 안이다.
+        for (n, part) in query.split('"').enumerate() {
+            if n % 2 == 1 {
+                words.push(fold_case(part.trim()));
+            } else {
+                words.extend(part.split_whitespace().map(fold_case));
+            }
+        }
+        words.retain(|word| !word.is_empty());
+        (!words.is_empty()).then_some(Self { words })
+    }
+
+    /// `name` = 확장자 포함 파일 이름.
+    pub fn matches(&self, name: &str) -> bool {
+        let name = fold_case(name);
+        self.words.iter().all(|word| {
+            if word.contains(['*', '?']) {
+                glob(word, &name)
+            } else {
+                name.contains(word.as_str())
+            }
+        })
+    }
+}
+
+fn glob(pattern: &str, name: &str) -> bool {
+    let (pattern, name): (Vec<char>, Vec<char>) =
+        (pattern.chars().collect(), name.chars().collect());
+    let (mut p, mut n) = (0, 0);
+    // 마지막 `*` 자리와 그것이 삼킨 글자의 끝.
+    let mut star: Option<(usize, usize)> = None;
+    while n < name.len() {
+        match pattern.get(p) {
+            Some('*') => {
+                star = Some((p, n));
+                p += 1;
+            }
+            Some(c) if *c == '?' || *c == name[n] => {
+                p += 1;
+                n += 1;
+            }
+            _ => {
+                let Some((at, eaten)) = star else {
+                    return false;
+                };
+                star = Some((at, eaten + 1));
+                p = at + 1;
+                n = eaten + 1;
+            }
+        }
+    }
+    pattern[p..].iter().all(|c| *c == '*')
+}
+
+/// 이름 검색 진행 (결과 화면의 pane).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NameScan {
+    /// 지금까지 찾은 수.
+    pub found: usize,
+    /// 단계.
+    pub phase: ScanPhase,
+}
+
+/// 이름 검색 단계.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanPhase {
+    /// 찾는 중.
+    Running,
+    /// 끝까지 훑음.
+    Complete,
+    /// 결과가 [`SCAN_LIMIT`] 개라 그만둠.
+    Limited,
+    /// 사용자가 중지했거나 실패.
+    Stopped,
+    /// 화면을 떠나 끊김 (돌아오면 다시 찾음).
+    Interrupted,
+}
+
+/// 이름 검색 결과 상한.
+pub const SCAN_LIMIT: usize = 10_000;
+
 /// 화면에 보이는 검색 결과 (새 검색을 준비하는 동안 유지, 준비를 취소하면 다시 `Showing`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShownSearch {
@@ -21,8 +129,8 @@ pub struct ShownSearch {
     pub spec: SearchSpec,
     /// 검색 결과 위치.
     pub location: Location,
-    /// 색인 사용 여부.
-    pub indexed: bool,
+    /// 찾는 방법.
+    pub source: SearchSource,
 }
 
 /// pane 검색 단계 (BR-N-32 · 34).
@@ -39,8 +147,8 @@ pub enum SearchState {
         return_to: Location,
         /// 준비하는 동안 화면에 남아 있는 이전 검색 결과 (검색 결과 화면에서 다시 검색한 경우).
         shown: Option<ShownSearch>,
-        /// 결과 위치 · 색인 여부 (`SearchReady` 를 받은 뒤 도착 전).
-        ready: Option<(Location, bool)>,
+        /// 결과 위치 · 찾는 방법 (`SearchReady` 를 받은 뒤 도착 전).
+        ready: Option<(Location, SearchSource)>,
     },
     /// 검색 결과 화면.
     Showing {
@@ -50,8 +158,8 @@ pub enum SearchState {
         return_to: Location,
         /// 검색 결과 위치.
         location: Location,
-        /// 색인 사용 여부 (`false` = 색인 없음 안내, BR-N-33).
-        indexed: bool,
+        /// 찾는 방법 (BR-N-33).
+        source: SearchSource,
     },
 }
 
@@ -66,6 +174,18 @@ impl SearchState {
         matches!(self, SearchState::Preparing { .. })
     }
 
+    /// 결과 화면이 이름 검색이면 그 검색.
+    pub fn names_shown(&self) -> Option<&SearchSpec> {
+        match self {
+            SearchState::Showing {
+                spec,
+                source: SearchSource::Names,
+                ..
+            } => Some(spec),
+            _ => None,
+        }
+    }
+
     /// 화면에 보이는 검색 결과 (`Showing`, 또는 준비 중에 남아 있는 이전 결과).
     pub fn shown(&self) -> Option<ShownSearch> {
         match self {
@@ -74,12 +194,12 @@ impl SearchState {
             SearchState::Showing {
                 spec,
                 location,
-                indexed,
+                source,
                 ..
             } => Some(ShownSearch {
                 spec: spec.clone(),
                 location: location.clone(),
-                indexed: *indexed,
+                source: *source,
             }),
         }
     }
@@ -109,7 +229,7 @@ impl SearchState {
                     spec: shown.spec.clone(),
                     return_to: return_to.clone(),
                     location: shown.location.clone(),
-                    indexed: shown.indexed,
+                    source: shown.source,
                 },
                 None => SearchState::None,
             },

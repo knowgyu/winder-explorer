@@ -386,13 +386,14 @@ pub(super) fn paint(view: &ColumnView, inner: &Inner) {
                     if !shown {
                         let thumbnail = info.and_then(|i| i.thumbnail.as_ref());
                         let generation = render.device_generation();
+                        let serial = state.preview.info_serial;
                         let fresh = thumb
                             .as_ref()
-                            .is_some_and(|(id, g, _)| id == item && *g == generation);
+                            .is_some_and(|(s, g, _)| *s == serial && *g == generation);
                         if !fresh {
                             *thumb = thumbnail.and_then(|t| {
                                 match render.bitmap_from_bgra(t.width, t.height, &t.bgra) {
-                                    Ok(bitmap) => Some((item.clone(), generation, bitmap)),
+                                    Ok(bitmap) => Some((serial, generation, bitmap)),
                                     Err(error) => {
                                         log_debug!("썸네일 비트맵 실패: {error}");
                                         None

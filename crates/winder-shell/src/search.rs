@@ -6,10 +6,12 @@
 //!    `SystemIndex`, 사용자 UI 언어, 자동 와일드카드). 해석기는 작업 스레드마다 처음 검색할 때 만들어 그
 //!    스레드에 보관한다 (`thread_local`, STA 소속이라 스레드 간 이동 없음). 해석기를 만들 수 없거나 해석이
 //!    실패하면 이름 포함 조건 (`System.ItemNameDisplay` 포함) 으로 대신한다 (검색 자체는 진행)
-//! 2. 검색 결과 위치: `ISearchFolderItemFactory` (범위 = 위치 1개 + 하위, 조건, 표시 이름) → 절대 PIDL
-//! 3. 색인 범위 확인: 범위가 파일 시스템 경로일 때만 `CSearchManager` → `SystemIndex` 카탈로그 →
-//!    `IncludedInCrawlScope`. 서비스 연결 실패 (꺼짐) · 확인 실패 = `indexed = false` (검색은 진행, BR-N-33).
-//!    파일 시스템 경로가 아닌 범위 (내 PC 등) 는 Windows 가 범위를 정하므로 확인하지 않고 `indexed = true`
+//! 2. 색인 범위 확인: 범위가 파일 시스템 경로일 때만 `CSearchManager` → `SystemIndex` 카탈로그 →
+//!    `IncludedInCrawlScope`. 서비스 연결 실패 (꺼짐) · 확인 실패 = 색인 없음. 파일 시스템 경로가 아닌 범위 (내 PC
+//!    등) 는 Windows 가 범위를 정하므로 확인하지 않고 색인 있음
+//! 3. 검색 결과 위치: 색인 있음 = `ISearchFolderItemFactory` (범위 = 위치 1개 + 하위, 조건, 표시 이름) → 절대
+//!    PIDL. 색인 없음 = 셸 결과 폴더에 [`crate::scan`] 이 찾은 항목을 넣음. 이름만으로 판정할 수 없는 검색어
+//!    (`kind:` 등) 면 색인이 없어도 앞의 방식 (Windows 가 훑음, BR-N-33)
 //!
 //! 단계 사이마다 취소 토큰을 확인한다 (NFR-06). 모두 로컬 COM 호출 (Windows Search 서비스 = 로컬, 외부 통신
 //! 없음, NFR-13). 결과 [`PreparedSearch`] 는 shell 지역 타입이고, Phase C 에서 core
@@ -19,6 +21,7 @@
 use std::cell::RefCell;
 
 use winder_core::error::{AppError, AppResult};
+use winder_core::search::{NameQuery, SearchSource};
 use winder_core::task::Location;
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
@@ -30,7 +33,8 @@ use windows::Win32::System::Search::{
 };
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Shell::{
-    ISearchFolderItemFactory, SHCreateShellItemArrayFromIDLists, SearchFolderItemFactory,
+    ISearchFolderItemFactory, SHCreateShellItemArrayFromIDLists, SHParseDisplayName,
+    SearchFolderItemFactory,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -44,8 +48,8 @@ use crate::task::TaskContext;
 pub struct PreparedSearch {
     /// 검색 결과 위치 (셸 검색 폴더의 절대 PIDL, 이름 = 호출 측이 준 표시 이름).
     pub location: Location,
-    /// 범위가 색인 대상이고 Windows Search 에 연결됨 (false = 배너 `NotIndexed`, 검색은 진행).
-    pub indexed: bool,
+    /// 찾는 방법 (색인 범위 · 검색어에 따라).
+    pub source: SearchSource,
 }
 
 /// 검색 준비가 쓰는 시스템 구성 요소. 실제 = [`SearchSystem::windows`], 시험 = 생성 실패 주입.
@@ -103,11 +107,8 @@ pub fn prepare_search_with(
         }
     };
     check_cancel(ctx)?;
-    // 2. 검색 결과 위치
     let scope_pidl = Pidl::from_location(scope)?;
-    let results = create_search_folder(&scope_pidl, &condition, display_name)?;
-    check_cancel(ctx)?;
-    // 3. 색인 범위 확인
+    // 2. 색인 범위 확인
     let indexed = match scope_pidl.file_system_path() {
         None => true,
         Some(path) => match index_includes(system, &path) {
@@ -119,13 +120,50 @@ pub fn prepare_search_with(
         },
     };
     check_cancel(ctx)?;
+    let source = match (indexed, NameQuery::parse(query)) {
+        (true, _) => SearchSource::Indexed,
+        (false, Some(_)) => SearchSource::Names,
+        (false, None) => SearchSource::Unindexed,
+    };
+    // 3. 검색 결과 위치
+    let results = match source {
+        SearchSource::Names => results_folder()?,
+        _ => create_search_folder(&scope_pidl, &condition, display_name)?,
+    };
+    check_cancel(ctx)?;
     Ok(PreparedSearch {
         location: Location::Item {
             id: results.to_item_id(),
             name: display_name.to_owned(),
         },
-        indexed,
+        source,
     })
+}
+
+/// 셸 결과 폴더의 파싱 이름.
+const RESULTS_FOLDER: &str = "::{2965E715-EB66-4719-B53F-1672673BBEFA}";
+
+/// 셸 결과 폴더인지. 셸은 붙여넣을 수 있다고 답하지만 실제로는 놓을 곳이 없다 (`IDropTarget` 없음).
+pub(crate) fn is_results_folder(pidl: &Pidl) -> bool {
+    pidl.parsing_name().is_ok_and(|name| name == RESULTS_FOLDER)
+}
+
+/// 셸 결과 폴더: 항목을 직접 넣는 빈 폴더 (`IResultsFolder`, 이름 검색 결과 화면).
+fn results_folder() -> AppResult<Pidl> {
+    let mut raw = std::ptr::null_mut();
+    // SAFETY: NUL 로 끝나는 이름 (HSTRING), out 포인터는 지역 변수.
+    unsafe {
+        SHParseDisplayName(
+            &HSTRING::from(format!("shell:{RESULTS_FOLDER}")),
+            None,
+            &raw mut raw,
+            0,
+            None,
+        )
+    }
+    .or_shell("검색 결과 폴더 찾기")?;
+    // SAFETY: 위 호출이 돌려준 PIDL 의 소유권을 받는다.
+    unsafe { Pidl::from_raw(raw) }.ok_or_else(|| AppError::not_found("검색 결과 폴더 없음"))
 }
 
 fn check_cancel(ctx: &TaskContext<'_>) -> AppResult<()> {

@@ -28,6 +28,7 @@ pub mod layout;
 pub mod lru;
 pub mod mailbox;
 pub mod nav;
+pub mod read_queue;
 pub mod rows;
 pub mod thumbs;
 pub mod watchdog;

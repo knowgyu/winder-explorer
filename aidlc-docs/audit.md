@@ -2933,3 +2933,28 @@ Winder같은거 어때"
 **Context**: Operations - Deployment Execution (수정 릴리스)
 
 ---
+
+## 이슈 #1 ~ #11 보완 (사이클 밖 변경)
+**Timestamp**: 2026-12-27T06:02:46Z
+**User Input**: "winder보면 이슈사항들 있거든? 그거 보완하려고. 물어볼 거 없이 명확할것같은데 그래도 물어볼 거 있음 물어봐."
+**AI Response**: "브랜치 fix/audit-1.0.3 에서 이슈 #1 ~ #11 수정 (커밋 전). tools/check.ps1 통과 (시험 816건). filter ui_max 중앙값 54.1 → 27.3 ms, 최대 65.9 → 34.5 ms. 실제 창에서 필터 선택 유지 · 빠른 종료 방문 기록 · Ctrl+P 이동 · 사라진 폴더 안내 확인"
+**Context**: Construction - Code Generation (배포 뒤 결함 수정, 대안 A 적용 근거 = measure-notes.md 3.5절)
+
+---
+
+## 색인 없는 위치의 이름 검색 (사이클 밖 변경)
+**Timestamp**: 2026-12-27T07:02:53Z
+**User Input**: "everything sdk가 있으면 조금 더 잘 찾아야하는 거 아냐? 아니면 riggrep이나 rg같은거일수도있고 뭐 좀 더 잘 찾을 수 있는 방안이 없을까? 빠르게?" / "문제는 이게 그냥 쭉쭉하나씩읽으면 그 보안프로그램떄문인지 뭔지 느린 것 같던데.." / "어쩌면좋을까? 너 생각엔?" / "ㅇㅇ 커밋하고 그 순서로 시작해"
+**AI Response**: "이슈 수정분 커밋 (adf5b48, fix/audit-1.0.3). 브랜치 feat/name-search 에서 색인 없는 위치의 Enter 검색을 폴더 목록만 읽는 이름 검색으로 바꿈 (커밋 전). tools/check.ps1 통과 (시험 823건). Everything 연동 · 내용 검색은 제외. 푸시 · 배포는 하지 않음"
+**Context**: Construction - Code Generation (배포 뒤 개선, BR-N-33 변경, 측정 = measure-notes.md 3.6절)
+
+---
+
+## v1.0.4 릴리스 - 하위 폴더 검색과 안정성
+**Timestamp**: 2026-12-27T07:13:58Z
+**User Input**: "1.0.4로 배포
+main에 합쳐 비공개·공개 저장소에 올리고 이슈 11건을 닫습니다"
+**AI Response**: "fix/audit-1.0.3 (adf5b48) 과 feat/name-search 를 main 에 fast-forward, 버전 1.0.4. 개발 저장소 (private) · 공개 저장소 양쪽에 태그 · 릴리스, 이슈 #1 ~ #11 닫음. AGENTS.md 는 공개 제외 목록에 추가 (작업 지침, 비공개 이슈 · 파일 참조)"
+**Context**: Operations - Deployment Execution (수정 릴리스)
+
+---

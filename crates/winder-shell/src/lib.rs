@@ -58,6 +58,7 @@ pub mod probe;
 pub mod quick_access;
 pub mod recycle;
 pub mod registry;
+pub mod scan;
 pub mod search;
 pub mod settings;
 pub mod shell_tasks;

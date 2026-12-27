@@ -66,7 +66,7 @@ use crate::preview::{
     SidePanel,
 };
 use crate::recycle::{CompletedOp, RecycledRecord};
-use crate::search::{SearchSpec, SearchState};
+use crate::search::{NameScan, ScanPhase, SearchSource, SearchSpec, SearchState};
 use crate::settings::Settings;
 use crate::startup::{ExitCode, StartupTiming};
 use crate::strings::{StrKey, text, text_with};
@@ -160,6 +160,8 @@ pub enum ResolvePurpose {
     Search(NavKind),
     /// 존재하는 가장 가까운 상위 찾기 (BR-N-48).
     Ancestor,
+    /// 빠른 이동에서 고른 폴더 (FR-48, `JumpRequested`).
+    Jump,
 }
 
 /// `Pane` key 작업 진행 상태 (BR-F-82 · BR-N-45). 이름은 U1 그대로 (경로 해석 외 작업도 담음).
@@ -313,6 +315,8 @@ pub struct PaneModel {
     pub filter: FilterState,
     /// 색인 검색.
     pub search: SearchState,
+    /// 이름 검색 결과 화면의 진행 (그 밖 = `None`).
+    pub scan: Option<NameScan>,
     /// 주소창.
     pub address: AddressState,
     /// 칼럼뷰 열 항목 아이콘 조회 결과 (BR-F-72, 칼럼뷰 동안만 채움).
@@ -349,6 +353,7 @@ impl PaneModel {
             view: ViewState::default(),
             filter: FilterState::default(),
             search: SearchState::None,
+            scan: None,
             address: AddressState::default(),
             icons: IconLookups::default(),
             column: None,
@@ -372,7 +377,21 @@ impl PaneModel {
                 .iter()
                 .any(|c| matches!(c.load, ColumnLoad::Loading { .. }))
         });
-        self.nav.navigating || self.nav.resolving.is_some() || columns_loading
+        self.nav.navigating || self.nav.resolving.is_some() || columns_loading || self.is_scanning()
+    }
+
+    /// 이름 검색이 진행 중인지.
+    pub fn is_scanning(&self) -> bool {
+        self.scan
+            .is_some_and(|scan| scan.phase == ScanPhase::Running)
+    }
+
+    /// 새 pane · 새 탭이 이어받을 위치. 이름 검색 결과는 이 pane 에만 있어 검색 범위로 연다.
+    fn location_to_copy(&self) -> Location {
+        match self.search.names_shown() {
+            Some(spec) => spec.scope.clone(),
+            None => self.location.clone(),
+        }
     }
 
     /// 지금 기록 항목 (BR-N-11): 검색 결과 화면이면 그 검색, 아니면 위치.
@@ -707,6 +726,8 @@ impl Default for PreviewTrack {
 /// 진행 중 Winder 조작 1건의 완료 처리용 기록 (BR-O-36).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct OpRecord {
+    /// 요청한 탭. 탭마다 같은 [`PaneId`] 를 쓰므로 출처와 함께 대조한다.
+    tab: TabKey,
     /// 출처.
     origin: OpOrigin,
     /// 조작 대상 폴더: 복사 · 이동 · 새 폴더 · 붙여넣기 = 대상, 이름 바꾸기 = 항목의 상위. 모르면 `None`.
@@ -968,6 +989,8 @@ pub enum Command {
     ClipboardRequested(ClipIntent, SelectionSnapshot),
     /// 붙여넣기 (pane, 화면, 대상 폴더, BR-O-09 · 10).
     PasteRequested(PaneId, Surface, Location),
+    /// 빠른 이동에서 고른 폴더로 이동 (FR-48). 경로 해석이 끝날 때까지 다른 이동과 같은 규칙으로 대체 · 취소된다.
+    JumpRequested(PaneId, String),
     /// 새 폴더 (pane, 화면, 위치, BR-O-17).
     NewFolderRequested(PaneId, Surface, Location),
     /// 이름 바꾸기 시작 (선택 첫 항목, BR-O-14 · 15).
@@ -1151,6 +1174,20 @@ pub enum Command {
     Notify(String),
 }
 
+/// 이름 검색 결과 화면의 변화.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResultsChange {
+    /// 비우고 이 폴더 아래에서 찾기 시작.
+    Clear(Location),
+    /// 찾은 항목 더하기.
+    Add(Vec<ItemId>),
+    /// 찾기 끝 · 중지. `sort` = pane 의 기준으로 정렬 (상한에 걸리면 가까운 폴더부터 찾은 순서를 둔다).
+    Done {
+        /// 정렬할지.
+        sort: bool,
+    },
+}
+
 /// 효과 (서비스 · 화면 계층이 순서대로 실행).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
@@ -1177,10 +1214,14 @@ pub enum Effect {
     ApplyView(PaneId, ViewState),
     /// 기본 보기 이름 필터 적용 (빈 문자열 = 해제, BR-N-28 · 29).
     ApplyFilter(PaneId, String),
+    /// 빠른 이동에서 고른 폴더를 열지 못함 (경로). 화면 계층이 사라졌는지 확인해 기록을 정리하고 안내한다.
+    JumpFailed(String),
     /// 기본 보기에서 항목 선택 (주소창 파일 경로, BR-N-04).
     SelectItem(PaneId, ItemId),
     /// 같은 위치 다시 열거 (기록 변화 없음, 필터 · 보기 상태 유지, BR-N-50).
     RefreshView(PaneId),
+    /// 이름 검색 결과 화면의 항목 바꾸기 (BR-N-33).
+    Results(PaneId, ResultsChange),
     /// 폴더 트리 따라가기 (`None` = 선택 해제, BR-N-42).
     SyncTree(Option<Location>),
     /// 표시 옵션 쓰기 (셸 설정 API, 레지스트리 직접 쓰기 없음, BR-N-25).
@@ -1379,8 +1420,14 @@ pub fn reduce(state: &mut WindowState, command: Command) -> Vec<Effect> {
                 && state.panes[index].column.is_some()
             {
                 columns::refresh(state, index, &mut fx);
-            } else if state.pane(pane).is_some_and(|p| !p.nav.navigating) {
-                fx.push(Effect::RefreshView(pane));
+            } else if let Some(index) = state.pane_index(pane)
+                && !state.panes[index].nav.navigating
+            {
+                if state.panes[index].search.names_shown().is_some() {
+                    scan_names(state, index, &mut fx);
+                } else {
+                    fx.push(Effect::RefreshView(pane));
+                }
             }
         }
         Command::StopLoading(pane) => stop_loading(state, pane, &mut fx),
@@ -1460,6 +1507,7 @@ pub fn reduce(state: &mut WindowState, command: Command) -> Vec<Effect> {
         Command::PasteRequested(pane, surface, folder) => {
             paste_requested(state, OpOrigin { pane, surface }, folder, &mut fx);
         }
+        Command::JumpRequested(pane, path) => jump_requested(state, pane, path, &mut fx),
         Command::NewFolderRequested(pane, surface, folder) => {
             new_folder_requested(state, OpOrigin { pane, surface }, folder, &mut fx);
         }
@@ -1643,7 +1691,7 @@ fn request_is_complete(request: &FileOpRequest) -> bool {
         FileOpKind::Rename { new_name } => {
             request.items.len() == 1 && check_name(new_name) == NameCheck::Ok(new_name.clone())
         }
-        FileOpKind::NewFolder | FileOpKind::Paste => has_target,
+        FileOpKind::NewFolder | FileOpKind::Paste { .. } => has_target,
     }
 }
 
@@ -1667,6 +1715,7 @@ fn file_op_requested(state: &mut WindowState, request: FileOpRequest, fx: &mut V
         _ => request.target.clone(),
     };
     let record = OpRecord {
+        tab: state.tabs.key,
         origin: request.origin,
         folder,
     };
@@ -1691,7 +1740,9 @@ fn paste_requested(
         return;
     }
     let request = FileOpRequest {
-        kind: FileOpKind::Paste,
+        kind: FileOpKind::Paste {
+            sequence: state.clipboard.sequence,
+        },
         items: Vec::new(),
         target: Some(folder),
         origin,
@@ -2018,15 +2069,20 @@ fn arrive(state: &mut WindowState, index: usize, location: Location, fx: &mut Ve
     // 기록 (BR-N-11 ~ 13 · 16): 기록 안 이동은 대상에 도착하면 같은 위치여도 목록을 옮긴다 (목록에서 고른
     // 항목이 지금과 같은 위치일 수 있음). 그 밖은 다른 위치 도착만 추가.
     let previous = p.current_entry();
+    // 이름 검색 결과 화면은 검색어가 달라도 셸 위치가 같다.
+    let new_search = search_arrival
+        && matches!(&p.search, SearchState::Preparing { spec, .. }
+            if previous != HistoryEntry::Search(spec.clone()));
+    let recorded = moved || new_search;
     match pending.as_ref().map(|q| q.kind) {
         Some(NavKind::History(n)) => {
-            if p.history.jump(n, previous.clone()).is_none() && moved {
+            if p.history.jump(n, previous.clone()).is_none() && recorded {
                 p.history.push(previous);
             }
         }
         Some(NavKind::ReplaceCurrent) => {}
         Some(NavKind::Normal) | None => {
-            if moved {
+            if recorded {
                 p.history.push(previous);
             }
         }
@@ -2042,7 +2098,7 @@ fn arrive(state: &mut WindowState, index: usize, location: Location, fx: &mut Ve
         if let SearchState::Preparing {
             spec,
             return_to,
-            ready: Some((_, indexed)),
+            ready: Some((_, source)),
             ..
         } = mem::take(&mut p.search)
         {
@@ -2050,7 +2106,7 @@ fn arrive(state: &mut WindowState, index: usize, location: Location, fx: &mut Ve
                 spec,
                 return_to,
                 location: location.clone(),
-                indexed,
+                source,
             };
         }
     } else if moved {
@@ -2069,6 +2125,12 @@ fn arrive(state: &mut WindowState, index: usize, location: Location, fx: &mut Ve
             _ => SearchState::None,
         };
     }
+    let location = match pending {
+        // 이름 검색 결과 화면의 셸 이름은 검색어를 담지 못해 요청한 이름을 쓴다.
+        Some(request) if search_arrival => request.target,
+        _ if !moved && p.search.names_shown().is_some() => p.location.clone(),
+        _ => location,
+    };
     p.location = location.clone();
     if let Some(item) = p.nav.select_after.take()
         && location.is_parent_of(&item)
@@ -2090,6 +2152,96 @@ fn arrive(state: &mut WindowState, index: usize, location: Location, fx: &mut Ve
         fx,
     );
     fx.push(Effect::SyncTree(state.panes[index].tree_target()));
+    // 보기를 다시 만들어 도착한 때도 결과가 비어 있으므로 다시 찾는다.
+    scan_names(state, index, fx);
+}
+
+/// 이름 검색 결과 화면이면 결과를 비우고 (다시) 찾는다. 아니면 하던 이름 검색을 그만둔다.
+fn scan_names(state: &mut WindowState, index: usize, fx: &mut Vec<Effect>) {
+    let p = &mut state.panes[index];
+    let pane = p.id;
+    let Some(spec) = p.search.names_shown().cloned() else {
+        if p.scan.take().is_some() {
+            cancel(state, TaskKey::Scan(pane), fx);
+        }
+        return;
+    };
+    p.scan = Some(NameScan {
+        found: 0,
+        phase: ScanPhase::Running,
+    });
+    fx.push(Effect::Results(
+        pane,
+        ResultsChange::Clear(spec.scope.clone()),
+    ));
+    submit(state, TaskKey::Scan(pane), TaskKind::ScanNames(spec), fx);
+}
+
+/// 숨는 pane 의 이름 검색을 끊는다 (결과가 같은 번호의 다른 탭 pane 에 닿지 않게).
+fn interrupt_scan(state: &mut WindowState, index: usize, fx: &mut Vec<Effect>) {
+    let p = &mut state.panes[index];
+    if let Some(scan) = p.scan.as_mut().filter(|s| s.phase == ScanPhase::Running) {
+        scan.phase = ScanPhase::Interrupted;
+        let pane = p.id;
+        cancel(state, TaskKey::Scan(pane), fx);
+    }
+}
+
+/// 탭으로 돌아온 pane: 끊긴 이름 검색을 처음부터 다시.
+fn resume_scan(state: &mut WindowState, index: usize, fx: &mut Vec<Effect>) {
+    if state.panes[index]
+        .scan
+        .is_some_and(|scan| scan.phase == ScanPhase::Interrupted)
+    {
+        scan_names(state, index, fx);
+    }
+}
+
+/// 이름 검색 중지: 찾은 것까지 남긴다.
+fn stop_scan(state: &mut WindowState, index: usize, fx: &mut Vec<Effect>) {
+    let p = &mut state.panes[index];
+    if let Some(scan) = p.scan.as_mut().filter(|s| s.phase == ScanPhase::Running) {
+        scan.phase = ScanPhase::Stopped;
+        let pane = p.id;
+        cancel(state, TaskKey::Scan(pane), fx);
+        fx.push(Effect::Results(pane, ResultsChange::Done { sort: true }));
+    }
+}
+
+/// 이름 검색 묶음 도착.
+fn scan_found(state: &mut WindowState, pane: PaneId, outcome: TaskOutcome, fx: &mut Vec<Effect>) {
+    let Some(p) = state.pane_mut(pane) else {
+        return;
+    };
+    let Some(scan) = p.scan.as_mut() else {
+        return;
+    };
+    match outcome {
+        TaskOutcome::Found { items, last, more } => {
+            scan.found += items.len();
+            if !items.is_empty() {
+                fx.push(Effect::Results(pane, ResultsChange::Add(items)));
+            }
+            if !last {
+                return;
+            }
+            scan.phase = if more {
+                ScanPhase::Limited
+            } else {
+                ScanPhase::Complete
+            };
+        }
+        TaskOutcome::Failed(error) if !error.is_cancelled() => {
+            scan.phase = ScanPhase::Stopped;
+            state.message(text_with(StrKey::SearchFailed, &[&error.summary()]));
+        }
+        _ => scan.phase = ScanPhase::Stopped,
+    }
+    let sort = state
+        .pane(pane)
+        .and_then(|p| p.scan)
+        .is_some_and(|scan| scan.phase != ScanPhase::Limited);
+    fx.push(Effect::Results(pane, ResultsChange::Done { sort }));
 }
 
 /// 기본 보기 이동 실패 (BR-N-12 · 13 · 48, BR-F-83): 기록 변화 없음. 지금 위치 다시 열기의 "없음" 오류 =
@@ -2204,6 +2356,30 @@ fn address_submitted(state: &mut WindowState, pane: PaneId, input: &str, fx: &mu
             begin_pane_task(state, index, resolve, TaskKind::ResolvePath(request), fx);
         }
     }
+}
+
+/// 빠른 이동 Enter (FR-48): 고른 때의 pane 에서 경로 해석을 바로 시작한다. 같은 pane 의 뒤 요청은 이 작업을 대체하고,
+/// 탭 전환 · pane 숨김은 취소하므로 늦은 결과가 다른 곳에 닿지 않는다.
+fn jump_requested(state: &mut WindowState, pane: PaneId, path: String, fx: &mut Vec<Effect>) {
+    let Some(index) = state.pane_index(pane) else {
+        return;
+    };
+    cancel(state, TaskKey::Complete(pane), fx);
+    let p = &mut state.panes[index];
+    p.address.completion = CompletionState::default();
+    p.address.failed_text = None;
+    p.address.mode = AddressMode::Display;
+    p.search = p.search.without_preparation();
+    let request = ResolveRequest {
+        text: path.clone(),
+        base: None,
+    };
+    let resolve = ResolveState {
+        text: path,
+        slow: false,
+        purpose: ResolvePurpose::Jump,
+    };
+    begin_pane_task(state, index, resolve, TaskKind::ResolvePath(request), fx);
 }
 
 /// 편집 중 입력 변경 (business-logic-model 3절, BR-N-09 · 62, LC-15): 로컬 상위만 열거, 같은 상위면 재사용.
@@ -2411,6 +2587,7 @@ fn stop_loading(state: &mut WindowState, pane: PaneId, fx: &mut Vec<Effect>) {
         return;
     };
     cancel_pane_task(state, index, fx);
+    stop_scan(state, index, fx);
     let p = &mut state.panes[index];
     p.nav.select_after = None;
     if p.column.is_some() {
@@ -2632,6 +2809,7 @@ fn task_finished(
             }
             _ => {}
         },
+        TaskKey::Scan(pane) => scan_found(state, pane, outcome, fx),
         TaskKey::Column(pane, id) => {
             if state.pane(pane).is_some_and(|p| p.column.is_some()) {
                 columns::batch(state, pane, id, generation, outcome, fx);
@@ -2674,8 +2852,13 @@ fn pane_task_finished(
         (ResolvePurpose::Address | ResolvePurpose::CommandLine, TaskOutcome::Resolved(target)) => {
             resolved(state, index, target, fx)
         }
-        (ResolvePurpose::Search(kind), TaskOutcome::SearchReady { location, indexed }) => {
-            search_ready(state, index, location, indexed, kind, fx);
+        (ResolvePurpose::Jump, TaskOutcome::Resolved(target)) => match target {
+            ResolvedTarget::Folder(_) => resolved(state, index, target, fx),
+            // 폴더였던 자리에 파일이 있음.
+            ResolvedTarget::File { .. } => fx.push(Effect::JumpFailed(resolve.text)),
+        },
+        (ResolvePurpose::Search(kind), TaskOutcome::SearchReady { location, source }) => {
+            search_ready(state, index, location, source, kind, fx);
         }
         (ResolvePurpose::Ancestor, TaskOutcome::Ancestor(location)) => {
             navigate_requested(state, pane, location, fx);
@@ -2715,12 +2898,12 @@ fn resolved(state: &mut WindowState, index: usize, target: ResolvedTarget, fx: &
     }
 }
 
-/// 검색 결과 위치 준비 완료 (BR-N-32 · 33): 그 위치로 이동, 색인이 없으면 안내 (검색은 진행).
+/// 검색 결과 위치 준비 완료 (BR-N-32 · 33): 그 위치로 이동, 느린 검색이면 안내 (검색은 진행).
 fn search_ready(
     state: &mut WindowState,
     index: usize,
     location: Location,
-    indexed: bool,
+    source: SearchSource,
     kind: NavKind,
     fx: &mut Vec<Effect>,
 ) {
@@ -2728,12 +2911,12 @@ fn search_ready(
     let SearchState::Preparing { spec, ready, .. } = &mut p.search else {
         return;
     };
-    *ready = Some((location.clone(), indexed));
+    *ready = Some((location.clone(), source));
     let scope_name = spec.scope.display_name().to_owned();
     // 칼럼뷰: 검색 결과 동안 기본 보기 (자세히) 로 보임 (BR-C-52).
     columns::hide_for_search(state, index, fx);
     start_navigation(state, index, location, kind, fx);
-    if !indexed {
+    if source == SearchSource::Unindexed {
         state.push_notice(NoticeKind::NotIndexed { scope_name });
     }
 }
@@ -2770,6 +2953,7 @@ fn pane_task_failed(
             state.message(text_with(StrKey::SearchFailed, &[&error.summary()]));
         }
         ResolvePurpose::Ancestor => navigate_requested(state, pane, Location::ThisPc, fx),
+        ResolvePurpose::Jump => fx.push(Effect::JumpFailed(input.to_owned())),
     }
 }
 
@@ -2916,8 +3100,8 @@ fn file_op_finished(
     after_ops_change(state, before, fx);
 }
 
-/// 조작 뒤 선택 (BR-O-36, 속성 P-05): 결과 항목이 있고 출처 pane 이 이동 중이 아니며 조작 대상 폴더를 보고
-/// 있을 때만 결과 항목 선택 (첫 항목 보이게). 새 폴더는 이어서 이름 편집 (BR-O-17, 출처 화면 방식). 닫는 중
+/// 조작 뒤 선택 (BR-O-36, 속성 P-05): 결과 항목이 있고 요청한 탭의 출처 pane 이 이동 중이 아니며 조작 대상 폴더를
+/// 보고 있을 때만 결과 항목 선택 (첫 항목 보이게). 새 폴더는 이어서 이름 편집 (BR-O-17, 출처 화면 방식). 닫는 중
 /// (창 숨김) 에는 하지 않음. U4 칼럼뷰 pane = 활성 열 선택에도 바로 반영 (BR-C-42, 항목이 아직 열에 없으면
 /// 감시 다시 열거가 가져올 때까지 선택으로 보관).
 fn select_created(
@@ -2931,7 +3115,9 @@ fn select_created(
     let (Some(folder), Some(first)) = (&record.folder, created.first().cloned()) else {
         return;
     };
-    if state.close == CloseState::Closing || !state.pane(pane).is_some_and(|p| p.already_at(folder))
+    if state.close == CloseState::Closing
+        || state.tabs.key != record.tab
+        || !state.pane(pane).is_some_and(|p| p.already_at(folder))
     {
         return;
     }

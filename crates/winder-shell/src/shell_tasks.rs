@@ -67,7 +67,7 @@ use crate::com::take_co_string;
 use crate::pidl::Pidl;
 use crate::recycle;
 use crate::task::{TaskContext, TaskHandler};
-use crate::{column_enum, details, display, fileop, preview_info, search};
+use crate::{column_enum, details, display, fileop, preview_info, scan, search};
 
 /// 열거 옵션.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -202,9 +202,14 @@ impl TaskHandler for ShellTaskHandler {
                 search::prepare_search(&spec.query, &spec.scope, &title, ctx).map(|prepared| {
                     TaskOutcome::SearchReady {
                         location: prepared.location,
-                        indexed: prepared.indexed,
+                        source: prepared.source,
                     }
                 })
+            }
+            TaskKind::ScanNames(spec) => {
+                let hidden =
+                    self.options.include_hidden || display::read_display_options().show_hidden;
+                scan::scan_names(spec, hidden, ctx)
             }
             TaskKind::FindExistingAncestor(location) => {
                 find_existing_ancestor(location, ctx).map(TaskOutcome::Ancestor)
@@ -841,7 +846,11 @@ pub fn describe(location: &Location, ctx: &TaskContext<'_>) -> AppResult<PathDes
 /// 폴더 능력 (U3 BR-O-10 · 17, Step O8): 파일 시스템 폴더 (`SFGAO_FILESYSTEM`, 새 폴더 가능) · 셸 드롭을
 /// 받는 위치 (`SFGAO_DROPTARGET`, zip 포함, 붙여넣기 가능). 조회 실패 = 모두 아님 (버튼 비활성).
 pub fn folder_caps(location: &Location) -> FolderCaps {
-    let item = match Pidl::from_location(location).and_then(|pidl| pidl.shell_item()) {
+    let item = match Pidl::from_location(location) {
+        Ok(pidl) if !search::is_results_folder(&pidl) => pidl.shell_item(),
+        _ => return FolderCaps::default(),
+    };
+    let item = match item {
         Ok(item) => item,
         Err(_) => return FolderCaps::default(),
     };

@@ -142,3 +142,30 @@ fn orphan_sessions_skip_own_and_live_owner() {
     assert!(orphan_sessions(&paths).is_empty());
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// 이슈 #4: 저장이 겹쳐도 (주기 저장 + 종료 저장, 다른 창) 어느 쪽 방문도 사라지지 않는다.
+#[test]
+fn overlapping_history_saves_keep_every_visit() {
+    use winder_core::jump::JumpIndex;
+    use winder_shell::settings::{load_jump, save_jump};
+
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = temp_dir();
+    let paths = ConfigPaths::under(&dir);
+    std::thread::scope(|scope| {
+        for writer in 0..4 {
+            let paths = &paths;
+            scope.spawn(move || {
+                for n in 0..10 {
+                    let mut index = JumpIndex::default();
+                    index.record(&format!("C:\\w{writer}\\d{n}"), 100);
+                    save_jump(paths, &index, 100).unwrap();
+                }
+            });
+        }
+    });
+    assert_eq!(load_jump(&paths).entries.len(), 40);
+    let _ = fs::remove_dir_all(&dir);
+}

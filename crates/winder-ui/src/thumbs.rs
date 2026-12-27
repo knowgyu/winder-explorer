@@ -87,6 +87,8 @@ pub fn fit_within(width: u32, height: u32, box_width: u32, box_height: u32) -> (
 pub struct ThumbCache<B> {
     entries: LruCache<ThumbKey, (B, usize)>,
     bytes: usize,
+    /// 마지막으로 그림을 만든 정보 번호 ([`Self::renew`]).
+    serial: Option<u64>,
 }
 
 impl<B> Default for ThumbCache<B> {
@@ -101,6 +103,7 @@ impl<B> ThumbCache<B> {
         Self {
             entries: LruCache::new(THUMB_CACHE_COUNT),
             bytes: 0,
+            serial: None,
         }
     }
 
@@ -171,6 +174,24 @@ impl<B> ThumbCache<B> {
             }
         }
         Ok(evicted)
+    }
+
+    /// 정보 `serial` 의 그림을 둔다. 파일 내용만 바뀌면 키가 같으므로 키가 있어도 새 정보면 `make` 로 다시 만들고,
+    /// 같은 정보면 그대로 쓴다. 만들지 못하면 이전 그림도 남기지 않는다.
+    pub fn renew(
+        &mut self,
+        key: ThumbKey,
+        serial: u64,
+        make: impl FnOnce() -> Option<(u32, u32, B)>,
+    ) {
+        if self.serial.replace(serial) == Some(serial) && self.get(&key).is_some() {
+            return;
+        }
+        self.remove(&key);
+        if let Some((width, height, bitmap)) = make() {
+            // 빠진 그림 · 크기가 맞지 않는 그림은 여기서 Drop.
+            let _ = self.insert(key, width, height, bitmap);
+        }
     }
 
     /// 빼기.

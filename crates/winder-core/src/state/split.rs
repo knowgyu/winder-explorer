@@ -63,6 +63,7 @@ pub(super) fn hide(state: &mut WindowState, index: usize, fx: &mut Vec<Effect>) 
         crate::task::TaskKey::Filter(state.panes[index].id),
         fx,
     );
+    super::interrupt_scan(state, index, fx);
     columns::stop(state, index, fx);
     state.panes[index].residency = Residency::Parked;
 }
@@ -79,9 +80,9 @@ pub(super) fn revive(state: &mut WindowState, index: usize, fx: &mut Vec<Effect>
 /// 처음 보이는 pane (BR-S-11): 활성 pane 의 위치 · 보기 상태 복사, 기록 · 필터 · 검색 = 비움.
 fn create(state: &mut WindowState, pane: PaneId, fx: &mut Vec<Effect>) {
     let (location, view) = match state.active_pane() {
-        Some(p) => (p.location.clone(), p.view.clone()),
+        Some(p) => (p.location_to_copy(), p.view.clone()),
         None => match state.panes.first() {
-            Some(p) => (p.location.clone(), p.view.clone()),
+            Some(p) => (p.location_to_copy(), p.view.clone()),
             None => return,
         },
     };

@@ -217,9 +217,11 @@ fn since(base: Option<Instant>, at: Option<Instant>) -> Option<Duration> {
     base.zip(at).map(|(b, a)| a.saturating_duration_since(b))
 }
 
-/// 필터 변경 1회 추적 (마지막 입력 → 적용 → `EnumDone` → 그리기 끝).
+/// 필터 변경 1회 추적 (마지막 입력 → 적용 → `EnumDone` → 그리기 끝). 기다리는 글자 `text` 의 적용만 센다: 앞 글자의
+/// 적용 · 열거가 마지막 입력 뒤에 올 수 있다.
 #[derive(Debug, Clone)]
 struct FilterWait {
+    text: String,
     input: Instant,
     applied: Option<Instant>,
     enum_done: Option<Instant>,
@@ -227,8 +229,9 @@ struct FilterWait {
 }
 
 impl FilterWait {
-    fn new(input: Instant) -> Self {
+    fn new(text: &str, input: Instant) -> Self {
         Self {
+            text: text.to_owned(),
             input,
             applied: None,
             enum_done: None,
@@ -238,7 +241,9 @@ impl FilterWait {
 
     fn point(&mut self, point: FolderPoint, at: Instant) {
         match point {
-            FolderPoint::FilterApplied if self.applied.is_none() && at >= self.input => {
+            FolderPoint::FilterApplied(text)
+                if self.applied.is_none() && *text == *self.text && at >= self.input =>
+            {
                 self.applied = Some(at);
             }
             FolderPoint::EnumDone
@@ -482,9 +487,10 @@ impl FolderRun {
             Stage::FilterFast(mut typing) => match typing.due(now) {
                 Some(text) => {
                     self.close_window();
+                    let wait = FilterWait::new(&text, now);
                     actions.push(Action::TypeFilter(text));
                     if typing.finished() {
-                        Stage::FilterFastWait(FilterWait::new(now))
+                        Stage::FilterFastWait(wait)
                     } else {
                         Stage::FilterFast(typing)
                     }
@@ -501,7 +507,7 @@ impl FolderRun {
                     self.metrics.filter_painted = wait.painted_after();
                     self.metrics.items = probe.items;
                     actions.push(Action::TypeFilter(String::new()));
-                    Stage::FilterClearWait(FilterWait::new(now))
+                    Stage::FilterClearWait(FilterWait::new("", now))
                 }
             }
             Stage::FilterClearWait(mut wait) => {
@@ -523,9 +529,10 @@ impl FolderRun {
             Stage::FilterSlow(mut typing) => match typing.due(now) {
                 Some(text) => {
                     self.close_window();
+                    let wait = FilterWait::new(&text, now);
                     actions.push(Action::TypeFilter(text));
                     if typing.finished() {
-                        Stage::FilterSlowWait(FilterWait::new(now))
+                        Stage::FilterSlowWait(wait)
                     } else {
                         Stage::FilterSlow(typing)
                     }
@@ -848,6 +855,10 @@ mod tests {
         }
     }
 
+    fn applied(text: &str) -> FolderPoint {
+        FolderPoint::FilterApplied(text.into())
+    }
+
     fn opened(run: &mut FolderRun, clock: &Clock) -> u64 {
         assert!(run.step(&clock.probe(0)).is_empty(), "ready 뒤 쉬는 시간");
         let actions = run.step(&clock.probe(1000));
@@ -948,7 +959,12 @@ mod tests {
             );
         }
         let last = t;
-        run.point(FolderPoint::FilterApplied, clock.at(last + 160));
+        // 앞 글자의 적용 · 열거가 마지막 입력 뒤에 옴 (이슈 #6): 끝난 것으로 보지 않는다.
+        run.point(applied("file-0099"), clock.at(last + 20));
+        run.point(FolderPoint::EnumDone, clock.at(last + 60));
+        probe.now = clock.at(last + 70);
+        assert!(run.step(&probe).is_empty());
+        run.point(applied(FILTER_TEXT), clock.at(last + 160));
         probe.now = clock.at(last + 170);
         probe.filter = FilterStats {
             other_calls: 10_000,
@@ -973,7 +989,11 @@ mod tests {
 
         // 지움 반영 → 쉼 → (B): 200ms 간격, 글자마다 UI 판정 기록.
         let clear = last + 230;
-        run.point(FolderPoint::FilterApplied, clock.at(clear + 150));
+        run.point(applied(FILTER_TEXT), clock.at(clear + 10));
+        run.point(FolderPoint::EnumDone, clock.at(clear + 20));
+        probe.now = clock.at(clear + 30);
+        assert!(run.step(&probe).is_empty());
+        run.point(applied(""), clock.at(clear + 150));
         run.point(FolderPoint::EnumDone, clock.at(clear + 300));
         probe.now = clock.at(clear + 310);
         assert!(run.step(&probe).is_empty());
@@ -998,7 +1018,11 @@ mod tests {
             }
         }
         probe.filter = FilterStats::default();
-        run.point(FolderPoint::FilterApplied, clock.at(t + 155));
+        run.point(applied("file-0099"), clock.at(t + 5));
+        run.point(FolderPoint::EnumDone, clock.at(t + 40));
+        probe.now = clock.at(t + 50);
+        assert!(run.step(&probe).is_empty());
+        run.point(applied(FILTER_TEXT), clock.at(t + 155));
         run.point(FolderPoint::EnumDone, clock.at(t + 240));
         probe.now = clock.at(t + 250);
         assert!(run.step(&probe).is_empty());

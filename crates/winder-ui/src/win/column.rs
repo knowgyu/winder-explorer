@@ -261,8 +261,8 @@ pub(super) struct ViewSt {
     pub(super) focused: bool,
     pub(super) drag: Option<Drag>,
     pub(super) drop: DropUi,
-    /// 미리보기 열 썸네일 비트맵 1개 (항목, 장치 세대, 비트맵, BR-C-56).
-    pub(super) thumb: Option<(ItemId, u64, ID2D1Bitmap)>,
+    /// 미리보기 열 썸네일 비트맵 1개 (정보 번호 `PreviewState::info_serial`, 장치 세대, 비트맵, BR-C-56).
+    pub(super) thumb: Option<(u64, u64, ID2D1Bitmap)>,
     /// 활성 열에 필터가 있을 때 보이는 항목 번호 (열, 세대, 항목 수, 필터 → 번호).
     filtered: Option<(ColumnId, Generation, usize, String, Vec<usize>)>,
     /// 측정 지점 (열마다 1회).
@@ -1303,13 +1303,11 @@ impl ColumnView {
                 .and_then(|m| m.columns.get(column))
                 .and_then(|c| c.folder.item_id().cloned())
         };
-        let source = self.st.borrow().drop.source.clone();
-        let folder = match (&row_item, &source) {
-            (Some(item), Some((_, items))) if items.contains(item) => None,
-            (Some(item), _) => Some(item.clone()),
-            (None, Some((from, _))) if Some(from) == column_folder.as_ref() => None,
-            (None, _) => column_folder,
-        };
+        let folder = drop_folder(
+            row_item.as_ref(),
+            column_folder,
+            self.st.borrow().drop.source.as_ref(),
+        );
         let Some(folder) = folder else {
             self.set_drop_highlight(None);
             return DropDecision::Nothing;
@@ -1398,6 +1396,21 @@ impl ColumnView {
         self.st.borrow_mut().render = None;
         // SAFETY: 우리 칼럼뷰 창 (이미 없어졌으면 실패를 무시).
         let _ = unsafe { DestroyWindow(self.hwnd) };
+    }
+}
+
+/// 놓을 폴더: 폴더 행 = 그 폴더, 그 밖 = 열 폴더. 끄는 항목 자신과 원본 열은 대상이 아니다. 마우스가 움직일 때마다
+/// 부르므로 원본 목록 (수만 개일 수 있음) 은 빌려서만 본다.
+fn drop_folder(
+    row_item: Option<&ItemId>,
+    column_folder: Option<ItemId>,
+    source: Option<&(ItemId, Vec<ItemId>)>,
+) -> Option<ItemId> {
+    match (row_item, source) {
+        (Some(item), Some((_, items))) if items.contains(item) => None,
+        (Some(item), _) => Some(item.clone()),
+        (None, Some((from, _))) if Some(from) == column_folder.as_ref() => None,
+        (None, _) => column_folder,
     }
 }
 
@@ -1670,4 +1683,58 @@ pub(crate) extern "system" fn column_view_proc(
             None => default_proc(hwnd, msg, wparam, lparam),
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// BR-C-47 · 이슈 #11: 목록을 빌려서만 판정해도 자기 자신 · 원본 열은 대상이 아니고 나머지는 그대로다.
+    #[test]
+    fn a_drag_skips_its_own_items_and_column() {
+        let id = |n: u8| ItemId::new(vec![n]);
+        let (home, elsewhere) = (id(1), id(2));
+        let source = (home.clone(), vec![id(10), id(11)]);
+        let row = |item: u8, source| drop_folder(Some(&id(item)), Some(home.clone()), source);
+        assert_eq!(row(11, Some(&source)), None, "끄는 항목 자신");
+        assert_eq!(row(12, Some(&source)), Some(id(12)));
+        assert_eq!(row(11, None), Some(id(11)), "다른 창에서 시작한 끌기");
+        let blank = |folder: &ItemId, source| drop_folder(None, Some(folder.clone()), source);
+        assert_eq!(blank(&home, Some(&source)), None, "원본 열의 빈 곳");
+        assert_eq!(blank(&elsewhere, Some(&source)), Some(elsewhere.clone()));
+        assert_eq!(blank(&home, None), Some(home.clone()));
+        assert_eq!(drop_folder(None, None, Some(&source)), None, "내 PC 열");
+    }
+
+    /// 판정 시간 기록용 (판정 없음): `cargo test --release -p winder-ui --lib drop_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "시간 측정"]
+    fn drop_timing() {
+        let id = |n: u32| {
+            let mut bytes = vec![7u8; 300];
+            bytes[290..294].copy_from_slice(&n.to_le_bytes());
+            ItemId::new(bytes)
+        };
+        let source = Some((id(u32::MAX), (0..10_000).map(id).collect::<Vec<_>>()));
+        let target = id(20_000);
+        let run = |name: &str, f: &dyn Fn() -> Option<ItemId>| {
+            let mut times: Vec<_> = (0..130)
+                .map(|_| {
+                    let started = Instant::now();
+                    std::hint::black_box(f());
+                    started.elapsed()
+                })
+                .skip(10)
+                .collect();
+            times.sort();
+            println!("{name}: 중앙값 {:?}, p95 {:?}", times[60], times[113]);
+        };
+        run("이전 (목록 복사)", &|| {
+            let copy = source.clone();
+            drop_folder(Some(&target), None, copy.as_ref())
+        });
+        run("지금 (빌림)", &|| {
+            drop_folder(Some(&target), None, source.as_ref())
+        });
+    }
 }

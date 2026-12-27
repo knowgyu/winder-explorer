@@ -1024,7 +1024,7 @@ pub fn file_op_kind() -> BoxedStrategy<winder_core::fileop::FileOpKind> {
         Just(FileOpKind::DeletePermanent),
         name_text().prop_map(|new_name| FileOpKind::Rename { new_name }),
         Just(FileOpKind::NewFolder),
-        Just(FileOpKind::Paste),
+        Just(FileOpKind::Paste { sequence: 0 }),
     ]
     .boxed()
 }
@@ -1141,7 +1141,10 @@ pub fn selection_count() -> BoxedStrategy<usize> {
 /// 클립보드 상태.
 pub fn clipboard_state() -> BoxedStrategy<winder_core::fileop::ClipboardState> {
     any::<bool>()
-        .prop_map(|has_files| winder_core::fileop::ClipboardState { has_files })
+        .prop_map(|has_files| winder_core::fileop::ClipboardState {
+            has_files,
+            sequence: 0,
+        })
         .boxed()
 }
 

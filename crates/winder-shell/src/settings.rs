@@ -306,6 +306,33 @@ pub fn delete_session(paths: &ConfigPaths, name: &str) {
 
 // ---------- 빠른 이동 기록 (U12 FR-47) ----------
 
+/// 저장 잠금을 기다리는 시간 (저장 1번은 보통 수십 ms). 종료를 오래 붙잡지 않는다.
+const JUMP_LOCK_WAIT: Duration = Duration::from_secs(2);
+
+/// 저장 잠금 (버리면 풀림, 프로세스가 죽어도 Windows 가 푼다). 잠금 파일은 지우지 않는다.
+fn lock_jump(paths: &ConfigPaths) -> AppResult<fs::File> {
+    let path = paths.jump_file().with_extension("lock");
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| AppError::io(format!("기록 폴더 만들기: {e}")))?;
+    }
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| AppError::io(format!("기록 잠금 파일 열기: {e}")))?;
+    let started = std::time::Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::WouldBlock) if started.elapsed() < JUMP_LOCK_WAIT => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => return Err(AppError::io(format!("기록 잠금: {error}"))),
+        }
+    }
+}
+
 /// 빠른 이동 기록 읽기 (없거나 못 읽으면 빈 기록, 작업 스레드).
 pub fn load_jump(paths: &ConfigPaths) -> JumpIndex {
     fs::read_to_string(paths.jump_file())
@@ -313,8 +340,10 @@ pub fn load_jump(paths: &ConfigPaths) -> JumpIndex {
         .unwrap_or_default()
 }
 
-/// 빠른 이동 기록 저장 (작업 스레드): 파일의 기록 (다른 창이 쓴 것) 과 병합 후 원자 저장.
+/// 빠른 이동 기록 저장 (작업 스레드): 파일의 기록 (다른 창이 쓴 것) 과 병합 후 원자 저장. 읽기부터 교체까지는 잠금
+/// 파일로 한 번에 1곳만 한다. 겹치면 늦게 끝난 쪽이 그사이 다른 저장이 쓴 방문을 지운다.
 pub fn save_jump(paths: &ConfigPaths, index: &JumpIndex, now: u64) -> AppResult<()> {
+    let _lock = lock_jump(paths)?;
     let mut merged = load_jump(paths);
     merged.merge(index, now);
     write_atomic(&paths.jump_file(), &merged.to_text())

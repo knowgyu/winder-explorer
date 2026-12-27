@@ -41,6 +41,7 @@
 //! - 미리보기 결과 로그 (NFR-10): 확장자 · 결과 · 걸린 시간만 (파일 이름 없음)
 
 use std::collections::HashMap;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use winder_core::column::{PreviewTarget, preview_target};
@@ -70,9 +71,10 @@ use crate::ids::{
     CLASS_SIDE_DIVIDER, CLASS_SIDE_PANEL, IDC_SIDE_DIVIDER, IDC_SIDE_PANEL, TIMER_SELECTION_READ,
 };
 use crate::layout::{MainLayout, SIDE_DIVIDER_DIP, SideRects, px_to_dip, side_width_px};
+use crate::read_queue::ReadQueue;
 use crate::thumbs::{ThumbCache, ThumbKey};
 use crate::win::details::{self, DETAILS_ROW_DIP, DetailsView};
-use crate::win::explorer::SelectionReader;
+use crate::win::explorer::{ExplorerHost, SelectionReader};
 use crate::win::side_panel::{
     BigIcons, Dib, HandlerView, InfoView, PreviewView, paint_preview, preview_regions,
 };
@@ -124,8 +126,8 @@ pub(crate) struct PreviewUi {
     group_enabled: Option<bool>,
     /// 세부 정보 세로 스크롤 (픽셀).
     scroll: i32,
-    /// 이어 읽는 큰 선택 (pane, 읽개).
-    reading: Option<(PaneId, SelectionReader)>,
+    /// 이어 읽는 큰 선택 (pane 마다 1개: 고른 보기, 읽개).
+    reading: ReadQueue<(Weak<ExplorerHost>, SelectionReader)>,
     /// 기본 보기 pane 별 마지막으로 보낸 선택이 1개면 그 항목 (미리보기 창 대상).
     singles: HashMap<PaneId, ItemId>,
     /// 처리기 미리보기 끔을 기록했는지.
@@ -312,17 +314,18 @@ pub(crate) fn on_default_selection(inner: &Inner, pane: PaneId) {
     let Some(mut reader) = browser.read_selection() else {
         return;
     };
-    let had_job = inner.preview_ui.borrow_mut().reading.take().is_some();
-    let done = reader.step(Some(Instant::now() + SELECTION_SLICE));
-    if done {
-        if had_job {
-            stop_selection_timer(inner);
-        }
+    // 다른 pane 의 읽기는 그대로 이어진다 (남은 것이 없어지면 타이머가 스스로 멈춤).
+    inner.preview_ui.borrow_mut().reading.cancel(pane);
+    if reader.step(Some(Instant::now() + SELECTION_SLICE)) {
         finish_selection(inner, pane, reader);
         return;
     }
     log_debug!("기본 보기 큰 선택 이어 읽기 ({}개)", reader.len());
-    inner.preview_ui.borrow_mut().reading = Some((pane, reader));
+    inner
+        .preview_ui
+        .borrow_mut()
+        .reading
+        .put_back(pane, (Rc::downgrade(&browser), reader));
     let hwnd = inner.hwnd.get();
     // SAFETY: 우리 주 창의 반복 타이머 (같은 번호 = 다시 시작), 타이머 함수는 이 모듈의 `extern "system"` 함수.
     unsafe { SetTimer(Some(hwnd), TIMER_SELECTION_READ, 1, Some(selection_timer)) };
@@ -344,16 +347,26 @@ extern "system" fn selection_timer(_hwnd: HWND, _msg: u32, _id: usize, _time: u3
 }
 
 fn continue_selection(inner: &Inner) {
-    let job = inner.preview_ui.borrow_mut().reading.take();
-    let Some((pane, mut reader)) = job else {
+    let job = inner.preview_ui.borrow_mut().reading.take_next();
+    let Some((pane, (host, mut reader))) = job else {
         stop_selection_timer(inner);
         return;
     };
-    if reader.step(Some(Instant::now() + SELECTION_SLICE)) {
-        stop_selection_timer(inner);
+    // 탭 전환 · 분할 제거로 이 번호의 보기가 바뀌었으면 버린다 (돌아온 탭은 선택을 다시 읽음).
+    let same_view = |inner: &Inner| {
+        inner
+            .browser(pane)
+            .is_some_and(|now| host.ptr_eq(&Rc::downgrade(&now)))
+    };
+    if !same_view(inner) {
+        return;
+    }
+    let done = reader.step(Some(Instant::now() + SELECTION_SLICE));
+    if !done {
+        let mut ui = inner.preview_ui.borrow_mut();
+        ui.reading.put_back(pane, (host, reader));
+    } else if same_view(inner) && !inner.preview_ui.borrow().reading.has(pane) {
         finish_selection(inner, pane, reader);
-    } else {
-        inner.preview_ui.borrow_mut().reading = Some((pane, reader));
     }
 }
 
@@ -485,6 +498,7 @@ fn preview_view(state: &WindowState, singles: &HashMap<PaneId, ItemId>) -> Previ
             modified_text: info.modified_text.clone(),
             folder: info.size.is_none(),
             thumb: info.thumbnail.as_ref().map(|t| (t.width, t.height)),
+            serial: state.preview.info_serial,
         });
     let handler = match (&state.preview.phase, &target) {
         (PreviewPhase::Shown(item), Some(target)) if item == target => HandlerView::Shown,
@@ -508,40 +522,35 @@ fn thumb_key(item: &ItemId, size: (u32, u32), dpi: u32) -> ThumbKey {
     }
 }
 
-/// 지금 정보의 썸네일을 캐시에 (없으면 픽셀 → DIB 1회 변환, LC-42).
+/// 지금 정보의 썸네일을 캐시에 (정보 1번마다 픽셀 → DIB 1회 변환, LC-42). 파일 내용만 바뀌면 키가 같으므로, 새
+/// 정보가 오면 캐시에 있어도 바꾼다.
 fn ensure_thumbnail(inner: &Inner, view: &PreviewView) {
-    let (Some(target), Some(size)) = (&view.target, view.info.as_ref().and_then(|i| i.thumb))
-    else {
+    let (Some(target), Some(info)) = (&view.target, &view.info) else {
+        return;
+    };
+    let Some(size) = info.thumb else {
         return;
     };
     let key = thumb_key(target, size, inner.dpi());
-    if inner.preview_ui.borrow_mut().thumbs.get(&key).is_some() {
-        return;
-    }
-    let dib = {
-        let state = inner.state.borrow();
-        state
-            .preview
-            .info
-            .as_ref()
-            .filter(|info| info.item == *target)
-            .and_then(|info| info.thumbnail.as_ref())
-            .and_then(|t| Dib::from_bgra(t.width, t.height, &t.bgra))
-    };
-    let Some(dib) = dib else {
-        log_debug!("썸네일 그림을 만들지 못함 ({}x{})", size.0, size.1);
-        return;
-    };
-    let (width, height) = (dib.width, dib.height);
-    let result = inner
+    let state = inner.state.borrow();
+    let picture = state
+        .preview
+        .info
+        .as_ref()
+        .filter(|info| info.item == *target)
+        .and_then(|info| info.thumbnail.as_ref());
+    // 빠진 그림은 여기서 Drop (DeleteObject).
+    inner
         .preview_ui
         .borrow_mut()
         .thumbs
-        .insert(key, width, height, dib);
-    // 빠진 그림은 여기서 Drop (DeleteObject).
-    if let Err((reason, _)) = result {
-        log_debug!("썸네일을 캐시에 넣지 않음: {reason:?}");
-    }
+        .renew(key, info.serial, || {
+            let dib = picture.and_then(|t| Dib::from_bgra(t.width, t.height, &t.bgra));
+            if dib.is_none() {
+                log_debug!("썸네일 그림을 만들지 못함 ({}x{})", size.0, size.1);
+            }
+            dib.map(|dib| (dib.width, dib.height, dib))
+        });
 }
 
 /// 세부 정보 스크롤 범위 · 위치 (미리보기 창 · 꺼짐 = 범위 0 = 스크롤 막대 숨김). 빌림 없이 부른다
@@ -814,7 +823,7 @@ fn cursor_x() -> Option<i32> {
 pub(crate) fn teardown(inner: &Inner) {
     stop_selection_timer(inner);
     let mut ui = inner.preview_ui.borrow_mut();
-    ui.reading = None;
+    ui.reading.clear();
     ui.thumbs.clear();
     ui.icons.clear();
     ui.singles.clear();

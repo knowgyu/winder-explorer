@@ -107,9 +107,9 @@ pub(crate) enum UiEvent {
     JumpChosen {
         /// 경로.
         path: String,
-        /// 폴더가 있음.
-        exists: bool,
-        /// 새 탭으로.
+        /// 확인 결과.
+        check: winder_shell::known::FolderCheck,
+        /// 새 탭으로 (거짓 = 이동에 실패한 경로의 기록 정리만).
         new_tab: bool,
     },
     /// 폴더 트리 노드가 늘었음 (`OnAfterExpand` · `OnItemAdded`, 따라가기 계속, U2 BR-N-42).

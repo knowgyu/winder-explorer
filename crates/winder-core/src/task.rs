@@ -23,7 +23,7 @@ use crate::fileop::{FileOpRequest, FolderCaps};
 use crate::filter::FilterSet;
 use crate::preview::{DetailsResult, DetailsTarget, PreviewInfo};
 use crate::recycle::{CompletedOp, RecycledRecord, RestoreReport};
-use crate::search::SearchSpec;
+use crate::search::{SearchSource, SearchSpec};
 use crate::strings::{StrKey, text};
 use crate::verify::{TvId, VerificationResult};
 use crate::view::SortSpec;
@@ -334,6 +334,8 @@ pub enum TaskKey {
     DriveKinds,
     /// 이름 필터 통과 집합 계산 (조건부 대안, LC-16). 보기 작업.
     Filter(PaneId),
+    /// 이름 검색 (결과 화면이 보이는 동안, BR-N-33). 보기 작업.
+    Scan(PaneId),
     /// 칼럼뷰 열 열거 (열 고유 번호, U4 LC-34. U1 칼럼뷰 시험 패널 = `ColumnId(0)`). 보기 작업.
     Column(PaneId, ColumnId),
     /// pane 의 보이는 행 아이콘 조회 (BR-F-72). 보기 작업.
@@ -376,6 +378,7 @@ impl TaskKey {
             | TaskKey::Complete(p)
             | TaskKey::CrumbMenu(p)
             | TaskKey::Filter(p)
+            | TaskKey::Scan(p)
             | TaskKey::Column(p, _)
             | TaskKey::Icons(p)
             | TaskKey::PreviewInfo(p) => Some(p),
@@ -429,6 +432,8 @@ pub enum TaskKind {
     },
     /// 색인 검색 결과 위치 만들기 (BR-N-32, LC-18). 결과 = `SearchReady`.
     CreateSearch(SearchSpec),
+    /// 색인 없는 폴더의 이름 검색 (BR-N-33): 폴더 목록만 읽음. 결과 = `Found`.
+    ScanNames(SearchSpec),
     /// 존재하는 가장 가까운 상위 찾기 (가까운 상위부터 도달성 확인, 없으면 내 PC, BR-N-48). 결과 = `Ancestor`.
     FindExistingAncestor(Location),
     /// 드라이브 문자 26개 종류 조회 (BR-N-62, LC-22). 결과 = `DriveKinds`.
@@ -510,12 +515,21 @@ pub enum TaskOutcome {
     Described(Description, FolderCaps),
     /// 하위 폴더 (정렬 전).
     Subfolders(Vec<Item>),
-    /// 검색 결과 위치 (BR-N-32 · 33). `indexed = false` = 색인 없음 안내.
+    /// 검색 결과 위치 (BR-N-32 · 33). `Unindexed` = 색인 없음 안내.
     SearchReady {
         /// 검색 결과 위치.
         location: Location,
-        /// 범위가 색인 대상이고 Windows Search 가 실행 중인지.
-        indexed: bool,
+        /// 찾는 방법.
+        source: SearchSource,
+    },
+    /// 이름 검색 묶음 (BR-N-33).
+    Found {
+        /// 찾은 항목.
+        items: Vec<ItemId>,
+        /// 마지막 묶음인지.
+        last: bool,
+        /// 상한 때문에 그만둠 (마지막 묶음만).
+        more: bool,
     },
     /// 존재하는 가장 가까운 상위 (BR-N-48).
     Ancestor(Location),
@@ -557,7 +571,9 @@ impl TaskOutcome {
     /// 이 결과로 작업이 끝나는지 (`Items` 의 중간 묶음만 아님).
     pub fn is_final(&self) -> bool {
         match self {
-            TaskOutcome::Items(_, last) | TaskOutcome::ColumnItems { last, .. } => *last,
+            TaskOutcome::Items(_, last)
+            | TaskOutcome::ColumnItems { last, .. }
+            | TaskOutcome::Found { last, .. } => *last,
             _ => true,
         }
     }

@@ -39,7 +39,9 @@ use windows::Win32::UI::Shell::{
 use windows::core::{ComObject, HRESULT, HSTRING, PCWSTR, Ref, implement};
 
 use crate::boundary::{ShellResultExt, catch_panic, shell_error};
-use crate::clipboard::{has_file_formats, preferred_effect, win_effect};
+use crate::clipboard::{
+    clipboard_sequence, file_list_bytes, has_file_formats, preferred_effect, win_effect,
+};
 use crate::com::take_co_string;
 use crate::dragdrop::folder_drop_target;
 use crate::pidl::Pidl;
@@ -97,7 +99,7 @@ pub fn run_with(
     let started = Instant::now();
     let result = match &request.kind {
         FileOpKind::Recycle => recycle::recycle_items_with(owner, &request.items, ctx, options),
-        FileOpKind::Paste => paste(owner, request.target.as_ref(), ctx),
+        FileOpKind::Paste { sequence } => paste(owner, *sequence, request.target.as_ref(), ctx),
         _ => perform(owner, request, ctx, options),
     };
     // 실패는 작업 실행 경계가 수준에 맞게 기록한다 (BR-F-37). 여기서는 완료만 (BR-O-35, NFR-10).
@@ -530,7 +532,7 @@ fn perform(
             }
             .or_shell("새 폴더 추가")?;
         }
-        FileOpKind::Recycle | FileOpKind::Paste => {
+        FileOpKind::Recycle | FileOpKind::Paste { .. } => {
             return Err(AppError::unsupported(format!(
                 "{} 는 이 실행기가 처리하지 않습니다",
                 kind.name()
@@ -566,45 +568,111 @@ fn perform(
     }))
 }
 
-/// 붙여넣기 (BR-O-09): 이 스레드에서 클립보드 데이터 객체를 얻어 대상 폴더 셸 드롭 처리에 넘긴다.
+/// 붙여넣기가 읽는 클립보드 (시험 = 대역).
+trait Clipboard {
+    /// 지금 순번.
+    fn sequence(&self) -> u32;
+    /// 지금 데이터 객체.
+    fn data(&self) -> Option<IDataObject>;
+}
+
+struct SystemClipboard;
+
+impl Clipboard for SystemClipboard {
+    fn sequence(&self) -> u32 {
+        clipboard_sequence()
+    }
+
+    fn data(&self) -> Option<IDataObject> {
+        // SAFETY: 인수 없음 (이 스레드 = OLE 초기화된 파일 조작 스레드).
+        unsafe { OleGetClipboard() }.ok()
+    }
+}
+
+/// 붙여넣기 요청이 가리킨 클립보드 내용.
+struct PasteSource {
+    data: IDataObject,
+    allowed: DROPEFFECT,
+    sequence: u32,
+    files: Option<Vec<u8>>,
+}
+
+fn clipboard_changed() -> AppError {
+    not_started("붙여넣기를 준비하는 동안 클립보드 내용이 바뀌었습니다")
+}
+
+impl PasteSource {
+    /// 요청할 때의 내용을 잡는다. `sequence` (요청 순번) 뒤에 바뀌었으면 오류.
+    fn take(clipboard: &impl Clipboard, sequence: u32) -> AppResult<Self> {
+        let data = clipboard.data().filter(has_file_formats);
+        // 잘라내기 = 이동, 그 밖 (복사 · 다른 앱 데이터) = 복사 (탐색기 붙여넣기와 같음).
+        let source = data.map(|data| Self {
+            allowed: match preferred_effect(&data).ok().flatten() {
+                Some(effect) if win_effect(effect) != DROPEFFECT_NONE => win_effect(effect),
+                _ => DROPEFFECT_COPY,
+            },
+            files: file_list_bytes(&data),
+            sequence,
+            data,
+        });
+        // 읽는 도중의 교체도 잡도록 다 읽은 뒤에 본다.
+        if clipboard.sequence() != sequence {
+            return Err(clipboard_changed());
+        }
+        source.ok_or_else(|| not_started("클립보드에 파일이 없습니다"))
+    }
+
+    /// 잡아 둔 객체가 아직 같은 내용인지. 원본 앱이 살아 있으면 클립보드가 바뀌어도 객체는 처음 내용을 유지하지만,
+    /// 확정된 (`OleFlushClipboard`) 클립보드에서 얻은 객체는 지금 클립보드를 다시 읽는다 (실측).
+    fn confirm(&self, clipboard: &impl Clipboard) -> AppResult<()> {
+        if clipboard.sequence() == self.sequence
+            || (self.files.is_some() && file_list_bytes(&self.data) == self.files)
+        {
+            Ok(())
+        } else {
+            Err(clipboard_changed())
+        }
+    }
+}
+
+/// 붙여넣기 (BR-O-09): 이 스레드에서 클립보드 데이터 객체를 얻어 대상 폴더 셸 드롭 처리에 넘긴다. 대상 확인은 느린
+/// 네트워크에서 오래 걸릴 수 있어, 원본을 먼저 잡고 놓기 직전에 그대로인지 다시 본다.
 fn paste(
     owner: Option<HWND>,
+    sequence: u32,
     target: Option<&Location>,
     ctx: &TaskContext<'_>,
 ) -> AppResult<TaskOutcome> {
     if ctx.is_cancelled() {
         return Err(AppError::cancelled());
     }
+    let source = PasteSource::take(&SystemClipboard, sequence)?;
     let folder = target_folder(target)?;
-    // SAFETY: 인수 없음 (이 스레드 = OLE 초기화된 파일 조작 스레드).
-    let clipboard = unsafe { OleGetClipboard() };
-    let data: IDataObject = match clipboard {
-        Ok(data) if has_file_formats(&data) => data,
-        _ => return Err(not_started("클립보드에 파일이 없습니다")),
-    };
-    // 잘라내기 = 이동, 그 밖 (복사 · 다른 앱 데이터) = 복사 (탐색기 붙여넣기와 같음).
-    let allowed: DROPEFFECT = match preferred_effect(&data).ok().flatten() {
-        Some(effect) if win_effect(effect) != DROPEFFECT_NONE => win_effect(effect),
-        _ => DROPEFFECT_COPY,
-    };
+    let PasteSource { data, allowed, .. } = &source;
+    let allowed = *allowed;
     let drop_target = folder_drop_target(owner, &folder)?;
     let point = POINTL::default();
     let mut effect = allowed;
     // SAFETY: 살아 있는 셸 드롭 처리 · 데이터 객체, 효과 변수는 지역.
-    unsafe { drop_target.DragEnter(&data, MK_LBUTTON, point, &mut effect) }
+    unsafe { drop_target.DragEnter(data, MK_LBUTTON, point, &mut effect) }
         .or_shell("붙여넣기 대상 준비")?;
     if effect == DROPEFFECT_NONE {
         // SAFETY: 위에서 DragEnter 를 보낸 같은 드롭 처리.
         let _ = unsafe { drop_target.DragLeave() };
         return Err(not_started("대상 폴더가 붙여넣기를 받지 않습니다"));
     }
+    if let Err(error) = source.confirm(&SystemClipboard) {
+        // SAFETY: 위에서 DragEnter 를 보낸 같은 드롭 처리 (놓기는 보내지 않음).
+        let _ = unsafe { drop_target.DragLeave() };
+        return Err(error);
+    }
     effect = allowed;
     // SAFETY: 같은 드롭 처리 · 데이터 객체 (셸이 복사 · 이동 · 잘라내기 뒤처리를 함).
-    unsafe { drop_target.Drop(&data, MK_LBUTTON, point, &mut effect) }.or_shell("붙여넣기")?;
+    unsafe { drop_target.Drop(data, MK_LBUTTON, point, &mut effect) }.or_shell("붙여넣기")?;
     drop(drop_target);
     settle_after_paste();
     Ok(TaskOutcome::Completed(CompletedOp::Done {
-        kind: FileOpKind::Paste,
+        kind: FileOpKind::Paste { sequence },
         created: Vec::new(),
         aborted: false,
     }))
@@ -620,5 +688,100 @@ fn settle_after_paste() {
         ) {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use winder_core::fileop::{ClipIntent, is_not_started};
+
+    use super::*;
+    use crate::clipboard::create_data_object;
+    use crate::com::ComApartment;
+    use crate::shell_tasks::{ResolvedPath, resolve_path};
+    use crate::task::CancelToken;
+
+    /// 내용이 바뀌는 클립보드 대역: (순번, 데이터 객체).
+    struct Fake(RefCell<(u32, Option<IDataObject>)>);
+
+    impl Fake {
+        fn new(data: IDataObject) -> Self {
+            Self(RefCell::new((7, Some(data))))
+        }
+
+        fn replace(&self, data: Option<IDataObject>) {
+            let mut now = self.0.borrow_mut();
+            *now = (now.0 + 1, data);
+        }
+    }
+
+    impl Clipboard for Fake {
+        fn sequence(&self) -> u32 {
+            self.0.borrow().0
+        }
+
+        fn data(&self) -> Option<IDataObject> {
+            self.0.borrow().1.clone()
+        }
+    }
+
+    /// Windows 폴더의 파일 1개를 가리키는 데이터 객체 (식별자만 쓰고 파일은 건드리지 않음).
+    fn files(name: &str, intent: ClipIntent) -> IDataObject {
+        let path = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(name);
+        let cancel = CancelToken::new();
+        let emit = |_: TaskOutcome| {};
+        let ctx = TaskContext::new(&cancel, &emit);
+        match resolve_path(&path.display().to_string(), None, &ctx).unwrap() {
+            ResolvedPath::File { item, .. } => create_data_object(&[item], Some(intent)).unwrap(),
+            other => panic!("파일이 아님: {other:?}"),
+        }
+    }
+
+    /// 이슈 #1: 요청한 뒤 바뀐 파일 · 이동 효과 · 형식은 이전 요청으로 전달되지 않는다.
+    #[test]
+    fn paste_keeps_the_source_that_was_on_the_clipboard_when_requested() {
+        let _apartment = ComApartment::ole().unwrap();
+        let copy_a = files("notepad.exe", ClipIntent::Copy);
+        let cut_a = files("notepad.exe", ClipIntent::Cut);
+        let cut_b = files("explorer.exe", ClipIntent::Cut);
+
+        // 변경 없음: 복사 · 잘라내기 의도 그대로.
+        for (data, effect) in [
+            (&copy_a, DROPEFFECT_COPY),
+            (&cut_a, win_effect(winder_core::fileop::DropEffect::Move)),
+        ] {
+            let clipboard = Fake::new(data.clone());
+            let source = PasteSource::take(&clipboard, 7).unwrap();
+            assert_eq!(source.allowed, effect);
+            source.confirm(&clipboard).unwrap();
+        }
+
+        // 원본을 잡기 전에 바뀜 (다른 파일 · 같은 파일의 효과 · 파일 아님) = 시작하지 않음.
+        for next in [Some(cut_b.clone()), Some(cut_a.clone()), None] {
+            let clipboard = Fake::new(copy_a.clone());
+            clipboard.replace(next);
+            let error = PasteSource::take(&clipboard, 7).err().unwrap();
+            assert!(is_not_started(&error), "{error}");
+        }
+
+        // 대상 확인 중에 바뀜: 잡아 둔 객체가 A 와 복사를 유지하면 그대로 붙여넣는다.
+        let clipboard = Fake::new(copy_a.clone());
+        let source = PasteSource::take(&clipboard, 7).unwrap();
+        clipboard.replace(Some(cut_b.clone()));
+        source.confirm(&clipboard).unwrap();
+        assert_eq!(source.allowed, DROPEFFECT_COPY);
+        assert_eq!(file_list_bytes(&source.data), file_list_bytes(&copy_a));
+
+        // 객체 내용까지 바뀌었으면 (확정된 클립보드) 멈춘다.
+        let swapped = PasteSource {
+            data: cut_b,
+            ..source
+        };
+        assert!(swapped.confirm(&clipboard).is_err());
+
+        let empty = Fake(RefCell::new((7, None)));
+        assert!(PasteSource::take(&empty, 7).is_err());
     }
 }

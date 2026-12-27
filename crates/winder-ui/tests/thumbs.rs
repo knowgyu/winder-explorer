@@ -168,3 +168,24 @@ fn fit_within_keeps_the_ratio_inside_the_box() {
         assert!(fw >= 1 && fh >= 1);
     }
 }
+
+/// 이슈 #9: 같은 파일 식별자로 새 정보가 오면 새 그림을 쓰고, 같은 정보를 다시 그릴 때는 만들지 않는다.
+#[test]
+fn new_information_replaces_the_picture_under_the_same_key() {
+    let key = ThumbKey {
+        item: winder_core::task::ItemId::new(vec![1]),
+        size_px: 1,
+        dpi: 96,
+    };
+    let mut cache: ThumbCache<&str> = ThumbCache::new();
+    cache.renew(key.clone(), 1, || Some((1, 1, "빨강")));
+    cache.renew(key.clone(), 1, || panic!("같은 정보"));
+    assert_eq!(cache.peek(&key), Some(&"빨강"));
+    cache.renew(key.clone(), 2, || Some((1, 1, "파랑")));
+    assert_eq!(cache.peek(&key), Some(&"파랑"));
+    assert_eq!((cache.len(), cache.bytes()), (1, 4));
+    // 만들지 못하면 이전 그림을 보이지 않는다.
+    cache.renew(key.clone(), 3, || None);
+    assert!(cache.is_empty());
+    assert_eq!(cache.bytes(), 0);
+}

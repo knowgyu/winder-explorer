@@ -1,25 +1,28 @@
 //! 색인 검색 준비 시험 (N14, LC-18, BR-N-31 ~ 33, AC-11-1 · AC-11-2, NFR-06).
 //!
 //! 임시 폴더 (끝나면 지움) 를 범위로 실제 셸 검색 결과 위치를 만든다 (검색 실행 · 결과 열거는 하지 않음).
-//! Windows Search 서비스 상태에 기대지 않는다: 실제 색인 확인 결과 (`indexed`) 는 값을 따지지 않고,
-//! 서비스 꺼짐 = 색인 관리자 생성 실패를 주입해 `indexed = false` 로 진행하는지 확인한다. 검색어 해석기 생성
+//! Windows Search 서비스 상태에 기대지 않는다: 실제 색인 확인 결과 (`source`) 는 값을 따지지 않고,
+//! 서비스 꺼짐 = 색인 관리자 생성 실패를 주입해 이름 검색으로 진행하는지 확인한다. 검색어 해석기 생성
 //! 실패도 주입해 이름 조건으로 진행하는지 확인한다.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use winder_core::error::{AppError, AppResult, ErrorKind};
+use winder_core::fileop::FolderCaps;
+use winder_core::search::{SearchSource, SearchSpec};
 use winder_core::task::{Location, TaskOutcome};
 use winder_shell::boundary::shell_error;
 use winder_shell::com::ComApartment;
 use winder_shell::pidl::{Pidl, is_well_formed};
+use winder_shell::scan::scan_names;
 use winder_shell::search::{
     PreparedSearch, SearchSystem, parse_query, prepare_search, prepare_search_with,
     release_thread_parser,
 };
-use winder_shell::shell_tasks::{ResolvedPath, resolve_path};
+use winder_shell::shell_tasks::{ResolvedPath, folder_caps, resolve_path};
 use winder_shell::task::{CancelToken, TaskContext};
 use windows::Win32::Foundation::CO_E_SERVER_EXEC_FAILURE;
 use windows::Win32::System::Search::ISearchManager;
@@ -83,7 +86,9 @@ fn assert_search_location(prepared: &PreparedSearch) {
     assert!(is_well_formed(id.as_bytes()));
     assert_eq!(name, DISPLAY);
     let pidl = Pidl::from_item_id(id).unwrap();
-    assert!(pidl.file_system_path().is_none(), "검색 결과 = 가상 폴더");
+    assert_eq!(pidl.file_system_path(), None, "검색 결과 = 가상 폴더");
+    let caps = folder_caps(&prepared.location);
+    assert_eq!(caps, FolderCaps::default(), "검색 결과에는 붙여넣지 않음");
 }
 
 #[test]
@@ -107,7 +112,7 @@ fn a_search_location_is_created_for_a_test_folder() {
         prepare_search("winder", &Location::ThisPc, DISPLAY, ctx)
     })
     .unwrap();
-    assert!(pc.indexed);
+    assert_eq!(pc.source, SearchSource::Indexed);
     let empty = with_ctx(&CancelToken::new(), |ctx| {
         prepare_search("   ", &scope, DISPLAY, ctx)
     });
@@ -128,8 +133,11 @@ fn a_failed_index_service_or_parser_still_prepares_the_search() {
         prepare_search_with("winder", &scope, DISPLAY, &no_service, ctx)
     })
     .unwrap();
-    assert!(!prepared.indexed, "서비스 연결 실패 = 색인 없음으로 진행");
-    assert_search_location(&prepared);
+    assert_eq!(
+        prepared.source,
+        SearchSource::Names,
+        "서비스 연결 실패 = 이름 검색"
+    );
 
     let no_parser = SearchSystem {
         parse: &|_: &str| Err(AppError::io("검색어 해석기 생성 실패 (주입)")),
@@ -139,8 +147,14 @@ fn a_failed_index_service_or_parser_still_prepares_the_search() {
         prepare_search_with("winder", &scope, DISPLAY, &no_parser, ctx)
     })
     .unwrap();
-    assert!(!fallback.indexed);
-    assert_search_location(&fallback);
+    assert_eq!(fallback.source, SearchSource::Names);
+    // 이름만으로 판정할 수 없는 검색어는 색인이 없어도 Windows 가 찾는다.
+    let syntax = with_ctx(&CancelToken::new(), |ctx| {
+        prepare_search_with("kind:document", &scope, DISPLAY, &no_service, ctx)
+    })
+    .unwrap();
+    assert_eq!(syntax.source, SearchSource::Unindexed);
+    assert_search_location(&syntax);
     release_thread_parser();
 }
 
@@ -204,4 +218,75 @@ fn cancellation_is_checked_between_steps() {
     });
     assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
     release_thread_parser();
+}
+
+/// 이름 검색: 하위 폴더의 같은 이름 파일을 각각 찾고, 파일을 열 수 없어도 (다른 곳에서 독점) 찾는다.
+#[test]
+fn a_name_search_lists_folders_without_opening_files() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let _apartment = ComApartment::sta().unwrap();
+    let fixture = Fixture::new();
+    let deep = fixture.0.join("sub").join("target-folder");
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::write(deep.join("target.txt"), "12345").unwrap();
+    std::fs::write(fixture.0.join("sub").join("target.txt"), "x").unwrap();
+    std::fs::write(deep.join("other.txt"), "target").unwrap();
+    let _locked = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(deep.join("target.txt"))
+        .unwrap();
+    let paths = |query: &str| {
+        let batches = RefCell::new(Vec::new());
+        let emit = |outcome: TaskOutcome| batches.borrow_mut().push(outcome);
+        let cancel = CancelToken::new();
+        let spec = SearchSpec {
+            query: query.to_owned(),
+            scope: fixture.location(),
+        };
+        let last = scan_names(&spec, false, &TaskContext::new(&cancel, &emit)).unwrap();
+        emit(last);
+        let mut found: Vec<_> = batches
+            .into_inner()
+            .into_iter()
+            .flat_map(|outcome| match outcome {
+                TaskOutcome::Found { items, more, .. } => {
+                    assert!(!more);
+                    items
+                }
+                other => panic!("{other:?}"),
+            })
+            .map(|id| Pidl::from_item_id(&id).unwrap().file_system_path().unwrap())
+            .map(|path| {
+                let root = fixture.location();
+                let root = Pidl::from_location(&root)
+                    .unwrap()
+                    .file_system_path()
+                    .unwrap();
+                path[root.len() + 1..].to_owned()
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    assert_eq!(
+        paths("target"),
+        [
+            r"sub\target-folder",
+            r"sub\target-folder\target.txt",
+            r"sub\target.txt",
+            "winder-search-target.txt",
+        ]
+    );
+    assert_eq!(paths("other*"), [r"sub\target-folder\other.txt"]);
+    assert!(paths("없는 이름").is_empty());
+
+    let cancelled = CancelToken::new();
+    cancelled.cancel();
+    let spec = SearchSpec {
+        query: "target".to_owned(),
+        scope: fixture.location(),
+    };
+    let result = with_ctx(&cancelled, |ctx| scan_names(&spec, false, ctx));
+    assert!(result.unwrap_err().is_cancelled());
 }

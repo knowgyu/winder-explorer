@@ -4,7 +4,11 @@
 //! - 기록 대상 = 파일 시스템 경로 (`C:\…`, `\\서버\공유\…`) 만 ([`is_jump_path`])
 //! - 같은 경로 판정 = 대소문자 무시 · 끝 `\` 무시 ([`same_path`])
 //! - 파일 = 머리 줄 `# winder jump 1` + 줄마다 `마지막 방문 (Unix 초) \t 방문 수 \t 경로`. 모르는 줄은 건너뜀
-//! - 여러 창 병합 ([`JumpIndex::merge`]) = 경로마다 방문 수 · 마지막 방문의 큰 값
+//!   (제거 기록 = `- \t 제거 시각 \t 경로`, 이 줄을 모르는 이전 버전은 건너뜀)
+//! - 여러 창 병합 ([`JumpIndex::merge`]) = 경로마다 방문 수 · 마지막 방문의 큰 값. 제거한 경로는 그 뒤에 다시 방문한
+//!   기록만 남긴다 (합치기만 하면 파일이나 다른 창에 남은 사본이 되살아난다)
+
+use std::collections::{HashMap, HashSet};
 
 /// 기록 상한 (FR-47).
 pub const JUMP_LIMIT: usize = 300;
@@ -14,6 +18,8 @@ pub const JUMP_FILE: &str = "jump.tsv";
 pub const JUMP_RESULTS: usize = 10;
 
 const HEADER: &str = "# winder jump 1";
+/// 제거 기록 줄의 첫 칸.
+const REMOVED: &str = "-";
 const DAY: u64 = 24 * 60 * 60;
 
 /// 방문 기록 1개.
@@ -27,11 +33,22 @@ pub struct JumpEntry {
     pub last: u64,
 }
 
+/// 제거한 경로 1개 (사라진 폴더, FR-48).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JumpRemoval {
+    /// 경로.
+    pub path: String,
+    /// 제거한 때 (Unix 초).
+    pub at: u64,
+}
+
 /// 방문 기록 (경로 중복 없음, 상한 [`JUMP_LIMIT`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct JumpIndex {
     /// 기록 (순서 의미 없음).
     pub entries: Vec<JumpEntry>,
+    /// 제거 기록 (경로 중복 없음, 최근 [`JUMP_LIMIT`] 개).
+    pub removed: Vec<JumpRemoval>,
 }
 
 /// 빠른 이동 대상 경로인지 (드라이브 경로 `X:\…` 또는 UNC `\\서버\공유…`).
@@ -97,6 +114,12 @@ impl JumpIndex {
             return;
         }
         let k = key(path);
+        // 제거와 같은 초의 재방문도 제거보다 나중이 되게 한다.
+        let now = self
+            .removed
+            .iter()
+            .find(|r| key(&r.path) == k)
+            .map_or(now, |r| now.max(r.at.saturating_add(1)));
         match self.entries.iter_mut().find(|e| key(&e.path) == k) {
             Some(entry) => {
                 entry.visits = entry.visits.saturating_add(1);
@@ -112,24 +135,75 @@ impl JumpIndex {
     }
 
     /// 경로 기록 삭제 (없어진 폴더, FR-48).
-    pub fn remove(&mut self, path: &str) {
+    pub fn remove(&mut self, path: &str, now: u64) {
         let k = key(path);
+        // 다른 창의 시계가 조금 앞서 있었어도 지금까지의 방문은 모두 제거보다 먼저다.
+        let last = self
+            .entries
+            .iter()
+            .find(|e| key(&e.path) == k)
+            .map_or(0, |e| e.last);
         self.entries.retain(|e| key(&e.path) != k);
+        self.removed.retain(|r| key(&r.path) != k);
+        self.removed.push(JumpRemoval {
+            path: path.to_owned(),
+            at: now.max(last),
+        });
+        self.prune_removed();
     }
 
-    /// 다른 창 기록 병합: 경로마다 방문 수 · 마지막 방문의 큰 값.
+    /// 다른 창 기록 병합: 경로마다 방문 수 · 마지막 방문의 큰 값. 어느 한쪽에서 제거한 뒤 방문이 없는 경로는 뺀다.
     pub fn merge(&mut self, other: &JumpIndex, now: u64) {
+        let mut removed: HashMap<String, usize> = self
+            .removed
+            .iter()
+            .enumerate()
+            .map(|(n, r)| (key(&r.path), n))
+            .collect();
+        for removal in &other.removed {
+            match removed.get(&key(&removal.path)) {
+                Some(&n) => self.removed[n].at = self.removed[n].at.max(removal.at),
+                None => {
+                    removed.insert(key(&removal.path), self.removed.len());
+                    self.removed.push(removal.clone());
+                }
+            }
+        }
+        let alive = |k: &str, last: u64| removed.get(k).is_none_or(|&n| last > self.removed[n].at);
+        self.entries.retain(|e| alive(&key(&e.path), e.last));
+        let mut mine: HashMap<String, usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(n, e)| (key(&e.path), n))
+            .collect();
         for entry in &other.entries {
             let k = key(&entry.path);
-            match self.entries.iter_mut().find(|e| key(&e.path) == k) {
-                Some(mine) => {
+            if !alive(&k, entry.last) {
+                continue;
+            }
+            match mine.get(&k) {
+                Some(&n) => {
+                    let mine = &mut self.entries[n];
                     mine.visits = mine.visits.max(entry.visits);
                     mine.last = mine.last.max(entry.last);
                 }
-                None => self.entries.push(entry.clone()),
+                None => {
+                    mine.insert(k, self.entries.len());
+                    self.entries.push(entry.clone());
+                }
             }
         }
         self.prune(now);
+        self.prune_removed();
+    }
+
+    /// 제거 기록 상한 (최근 것부터 남김).
+    fn prune_removed(&mut self) {
+        if self.removed.len() > JUMP_LIMIT {
+            self.removed.sort_by_key(|r| std::cmp::Reverse(r.at));
+            self.removed.truncate(JUMP_LIMIT);
+        }
     }
 
     /// 상한 유지 (점수 · 최근 순으로 남김).
@@ -157,6 +231,18 @@ impl JumpIndex {
             else {
                 continue;
             };
+            if last == REMOVED {
+                if let Ok(at) = visits.parse::<u64>()
+                    && is_jump_path(path)
+                    && !index.removed.iter().any(|r| same_path(&r.path, path))
+                {
+                    index.removed.push(JumpRemoval {
+                        path: path.to_owned(),
+                        at,
+                    });
+                }
+                continue;
+            }
             let (Ok(last), Ok(visits)) = (last.parse::<u64>(), visits.parse::<u32>()) else {
                 continue;
             };
@@ -174,10 +260,11 @@ impl JumpIndex {
             });
         }
         index.entries.truncate(JUMP_LIMIT);
+        index.removed.truncate(JUMP_LIMIT);
         index
     }
 
-    /// 파일 내용 (머리 줄 + 마지막 방문 최근 순).
+    /// 파일 내용 (머리 줄 + 마지막 방문 최근 순 + 제거 기록 최근 순).
     pub fn to_text(&self) -> String {
         let mut entries: Vec<&JumpEntry> = self.entries.iter().collect();
         entries.sort_by(|a, b| b.last.cmp(&a.last).then_with(|| a.path.cmp(&b.path)));
@@ -185,6 +272,11 @@ impl JumpIndex {
         text.push('\n');
         for e in entries {
             text.push_str(&format!("{}\t{}\t{}\n", e.last, e.visits, e.path));
+        }
+        let mut removed: Vec<&JumpRemoval> = self.removed.iter().collect();
+        removed.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.path.cmp(&b.path)));
+        for r in removed {
+            text.push_str(&format!("{REMOVED}\t{}\t{}\n", r.at, r.path));
         }
         text
     }
@@ -226,23 +318,36 @@ pub fn candidates(
     drives: &[String],
     now: u64,
 ) -> Vec<Candidate> {
+    // 비교용 모양은 경로마다 1번만 만든다 (Ctrl+P 를 누를 때마다 UI 스레드에서 도는 일).
+    let mut scores: HashMap<String, f64> = HashMap::with_capacity(index.entries.len());
+    for entry in &index.entries {
+        scores
+            .entry(key(&entry.path))
+            .or_insert_with(|| frecency(entry.visits, entry.last, now));
+    }
+    let mut names: HashMap<String, &str> = HashMap::with_capacity(known.len());
+    for (path, name) in known {
+        names.entry(key(path)).or_insert(name);
+    }
+    let mut seen: HashSet<String> = HashSet::with_capacity(index.entries.len());
     let mut list: Vec<Candidate> = Vec::new();
     let mut push = |path: &str, name: String, kind: CandidateKind| {
-        if !is_jump_path(path) || list.iter().any(|c| same_path(&c.path, path)) {
+        if !is_jump_path(path) {
             return;
         }
-        list.push(Candidate {
-            path: path.to_owned(),
-            name,
-            kind,
-            frecency: 0.0,
-        });
+        let k = key(path);
+        let frecency = scores.get(&k).copied().unwrap_or(0.0);
+        if seen.insert(k) {
+            list.push(Candidate {
+                path: path.to_owned(),
+                name,
+                kind,
+                frecency,
+            });
+        }
     };
     for path in pinned {
-        let label = known
-            .iter()
-            .find(|(p, _)| same_path(p, path))
-            .map_or_else(|| leaf_name(path).to_owned(), |(_, name)| name.clone());
+        let label = (*names.get(&key(path)).unwrap_or(&leaf_name(path))).to_owned();
         push(path, label, CandidateKind::Pinned);
     }
     for (path, name) in known {
@@ -257,15 +362,6 @@ pub fn candidates(
             leaf_name(&entry.path).to_owned(),
             CandidateKind::Recent,
         );
-    }
-    for candidate in &mut list {
-        if let Some(entry) = index
-            .entries
-            .iter()
-            .find(|e| same_path(&e.path, &candidate.path))
-        {
-            candidate.frecency = frecency(entry.visits, entry.last, now);
-        }
     }
     list
 }

@@ -109,6 +109,8 @@ pub(crate) struct InfoView {
     pub(crate) folder: bool,
     /// 썸네일 크기 (있으면).
     pub(crate) thumb: Option<(u32, u32)>,
+    /// 정보를 받은 번호 (`PreviewState::info_serial`): 나머지가 모두 같아도 새 그림이면 다시 그린다.
+    pub(crate) serial: u64,
 }
 
 /// 미리보기 창에 그릴 내용 (화면 반영 비교 · 그리기 공통).

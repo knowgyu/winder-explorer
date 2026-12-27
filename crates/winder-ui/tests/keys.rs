@@ -9,7 +9,7 @@ use winder_core::fileop::{
     Surface,
 };
 use winder_core::keymap::{FileKeyOp, KeyAction, KeyChord, KeyCode, KeyContext, default_keymap};
-use winder_core::search::{SearchSpec, SearchState};
+use winder_core::search::{SearchSource, SearchSpec, SearchState};
 use winder_core::state::{Command, PaneModel, ResolvePurpose, ResolveState};
 use winder_core::task::{ItemId, Location, PaneId};
 use winder_core::undo::UndoAction;
@@ -265,7 +265,7 @@ fn cancel_stops_loading_before_closing_a_search() {
         },
         return_to: Location::ThisPc,
         location: Location::ThisPc,
-        indexed: true,
+        source: SearchSource::Indexed,
     };
     assert_eq!(
         action_command(KeyAction::Cancel, &p),

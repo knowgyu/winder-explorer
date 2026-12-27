@@ -23,7 +23,7 @@ fn all_kinds() -> Vec<FileOpKind> {
             new_name: "보고서.txt".to_owned(),
         },
         FileOpKind::NewFolder,
-        FileOpKind::Paste,
+        FileOpKind::Paste { sequence: 0 },
     ]
 }
 
@@ -54,7 +54,7 @@ fn flags_follow_the_table_for_every_kind_and_confirm_setting() {
                 FileOpKind::Copy
                 | FileOpKind::Move
                 | FileOpKind::Rename { .. }
-                | FileOpKind::Paste => undo_only(),
+                | FileOpKind::Paste { .. } => undo_only(),
                 FileOpKind::Recycle => OpFlags {
                     recycle: true,
                     // BR-O-11 · AC-05-1: Windows 설정이 "확인 안 함" 일 때만 확인 생략.
@@ -178,7 +178,14 @@ fn command_states_follow_the_table() {
                 };
                 let selected = count > 0;
                 assert_eq!(
-                    command_states(count, ClipboardState { has_files }, caps),
+                    command_states(
+                        count,
+                        ClipboardState {
+                            has_files,
+                            sequence: 0
+                        },
+                        caps
+                    ),
                     CommandStates {
                         new_folder: file_system,
                         cut: selected,
@@ -199,7 +206,14 @@ fn command_states_follow_the_table() {
 /// 붙여넣기 비활성, 속성은 항상.
 #[test]
 fn unknown_folder_caps_disable_new_folder_and_paste() {
-    let states = command_states(0, ClipboardState { has_files: true }, FolderCaps::default());
+    let states = command_states(
+        0,
+        ClipboardState {
+            has_files: true,
+            sequence: 0,
+        },
+        FolderCaps::default(),
+    );
     assert!(!states.new_folder && !states.paste);
     assert!(states.properties);
 }

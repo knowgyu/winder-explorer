@@ -155,7 +155,7 @@ fn windows_flags_follow_the_core_table() {
         FileOpKind::Copy,
         FileOpKind::Move,
         rename,
-        FileOpKind::Paste,
+        FileOpKind::Paste { sequence: 0 },
     ] {
         assert_eq!(flags(&kind, RunOptions::default()), undo, "{kind:?}");
         assert_eq!(

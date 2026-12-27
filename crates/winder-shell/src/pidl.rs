@@ -180,7 +180,10 @@ impl Pidl {
             return None;
         }
         let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
-        (len > 0).then(|| String::from_utf16_lossy(&buffer[..len]))
+        // 결과 폴더 같은 가상 폴더는 경로 대신 `::{GUID}` 를 줄 때가 있다.
+        (len > 0)
+            .then(|| String::from_utf16_lossy(&buffer[..len]))
+            .filter(|path| !path.starts_with("::"))
     }
 
     /// 셸 항목 (`IShellItem`).

@@ -11,7 +11,7 @@ use winder_core::column::ColumnId;
 use winder_core::fileop::{FileOpKind, FileOpRequest, FolderCaps, OpOrigin, Surface};
 use winder_core::filter::FilterSet;
 use winder_core::preview::DetailsTarget;
-use winder_core::search::SearchSpec;
+use winder_core::search::{SearchSource, SearchSpec};
 use winder_core::task::{
     Acceptance, BatchPolicy, DualQueue, Item, ItemId, ItemKind, LOW_QUEUE_LIMIT, ListTarget,
     Location, PaneId, Priority, Queued, SLOW_THRESHOLD, TaskKey, TaskKind, TaskOutcome, TaskTable,
@@ -361,7 +361,7 @@ fn only_intermediate_batches_are_not_final() {
         TaskOutcome::Subfolders(Vec::new()),
         TaskOutcome::SearchReady {
             location: Location::ThisPc,
-            indexed: false,
+            source: SearchSource::Unindexed,
         },
         TaskOutcome::Ancestor(Location::ThisPc),
         TaskOutcome::DriveKinds(DriveKinds::new()),

@@ -52,7 +52,10 @@ pub enum FileOpKind {
     /// 새 폴더 (위치 = `FileOpRequest::target`, 이름 = 문자열 표 "새 폴더", BR-O-17).
     NewFolder,
     /// 붙여넣기 = 클립보드 데이터를 대상 폴더의 셸 드롭 처리에 위임 (BR-O-09).
-    Paste,
+    Paste {
+        /// 요청할 때의 클립보드 순번 ([`ClipboardState::sequence`]). 실행할 때 내용이 바뀌었으면 붙여넣지 않는다.
+        sequence: u32,
+    },
 }
 
 impl FileOpKind {
@@ -65,7 +68,7 @@ impl FileOpKind {
             FileOpKind::DeletePermanent => "delete-permanent",
             FileOpKind::Rename { .. } => "rename",
             FileOpKind::NewFolder => "new-folder",
-            FileOpKind::Paste => "paste",
+            FileOpKind::Paste { .. } => "paste",
         }
     }
 }
@@ -132,7 +135,10 @@ pub fn flags_for(kind: &FileOpKind, confirm: DeleteConfirm) -> OpFlags {
         ..OpFlags::default()
     };
     match kind {
-        FileOpKind::Copy | FileOpKind::Move | FileOpKind::Rename { .. } | FileOpKind::Paste => undo,
+        FileOpKind::Copy
+        | FileOpKind::Move
+        | FileOpKind::Rename { .. }
+        | FileOpKind::Paste { .. } => undo,
         FileOpKind::Recycle => OpFlags {
             recycle: true,
             no_confirmation: !confirm.confirm_recycle,
@@ -168,11 +174,13 @@ pub enum ClipIntent {
     Cut,
 }
 
-/// 클립보드 상태. 데이터 자체는 Windows 클립보드에만 두고 형식 존재만 본다 (BR-O-08 · 10).
+/// 클립보드 상태. 데이터 자체는 Windows 클립보드에만 두고 형식 존재와 순번만 본다 (BR-O-08 · 10).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct ClipboardState {
     /// 파일 형식 (셸 항목 목록 · 파일 경로 목록) 이 있는지.
     pub has_files: bool,
+    /// 내용이 바뀔 때마다 오르는 Windows 순번 (붙여넣기 요청이 가리키는 내용).
+    pub sequence: u32,
 }
 
 /// 명령 모음 · 메뉴 · 키 처리 시점의 화면 선택 (화면 계층 `SelectionSource` 가 만듦).

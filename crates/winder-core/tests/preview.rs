@@ -18,7 +18,7 @@ use winder_core::preview::{
     PreviewInfo, PreviewOutcome, PreviewPhase, PreviewSlot, PreviewWatch, SidePanel, WatchStep,
     preview_slot, preview_watch,
 };
-use winder_core::search::{SearchSpec, SearchState};
+use winder_core::search::{SearchSource, SearchSpec, SearchState};
 use winder_core::state::{Command, DEFAULT_DPI, Effect, WindowState};
 use winder_core::task::{ItemId, ItemKind, Location, Priority, TaskKey, TaskKind, TaskOutcome};
 use winder_core::theme::ThemeInfo;
@@ -118,7 +118,7 @@ fn the_slot_and_target_tables_are_exhaustive() {
                             },
                             return_to: place(&f.root, "C:"),
                             location: Location::ThisPc,
-                            indexed: true,
+                            source: SearchSource::Indexed,
                         };
                     }
                 }
@@ -292,6 +292,8 @@ fn a_selected_file_settles_loads_and_reports() {
         TaskOutcome::PreviewInfo(Box::new(info(&f.b))),
     ));
     assert_eq!(rig.state.preview.info, Some(info(&f.b)));
+    // 이슈 #9: 버린 결과는 세지 않고, 받은 정보마다 번호가 오른다.
+    assert_eq!(rig.state.preview.info_serial, 1);
     // AC-15-2: 처리기 없음 · 실패.
     rig.run(Command::PreviewSettled(SLOT, f.b.clone()));
     rig.run(Command::PreviewReported(

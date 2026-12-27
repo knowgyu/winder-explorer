@@ -20,7 +20,9 @@ use windows::Win32::Foundation::{GlobalFree, HGLOBAL, S_OK};
 use windows::Win32::System::Com::{
     DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
 };
-use windows::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
+use windows::Win32::System::DataExchange::{
+    GetClipboardSequenceNumber, IsClipboardFormatAvailable, RegisterClipboardFormatW,
+};
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
@@ -275,10 +277,24 @@ pub fn file_system_items(data: &IDataObject) -> Option<Vec<ItemId>> {
 /// 셸 항목 목록 형식 (`CFSTR_SHELLIDLIST`, `CIDA`) → (상위 폴더 PIDL 바이트, 상대 PIDL 바이트 목록). 모두 끝 표시
 /// (0 2바이트) 포함. 형식이 없거나 모양이 맞지 않으면 `None`.
 fn read_shell_id_list(data: &IDataObject) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
-    let format = hglobal_format(registered_format(SHELL_ID_LIST).ok()?);
+    parse_cida(&format_bytes(data, registered_format(SHELL_ID_LIST).ok()?)?)
+}
+
+/// 데이터 객체가 가리키는 파일 목록의 원본 바이트 (셸 항목 목록, 없으면 파일 경로 목록). 같은 객체의 내용이 그사이
+/// 바뀌었는지 비교하는 데 쓴다.
+pub(crate) fn file_list_bytes(data: &IDataObject) -> Option<Vec<u8>> {
+    registered_format(SHELL_ID_LIST)
+        .ok()
+        .and_then(|format| format_bytes(data, format))
+        .or_else(|| format_bytes(data, CF_HDROP.0))
+}
+
+/// 전역 메모리 형식 1개의 내용 복사. 형식이 없으면 `None`.
+fn format_bytes(data: &IDataObject, format: u16) -> Option<Vec<u8>> {
+    let format = hglobal_format(format);
     // SAFETY: 형식 구조체 (지역). 없는 형식이면 오류.
     let mut medium = unsafe { data.GetData(&format) }.ok()?;
-    let parsed = if medium.tymed == TYMED_HGLOBAL.0 as u32 {
+    let copied = if medium.tymed == TYMED_HGLOBAL.0 as u32 {
         // SAFETY: HGLOBAL 매체 (tymed 확인), 공용체의 hGlobal 필드.
         let memory = unsafe { medium.u.hGlobal };
         // SAFETY: 데이터 객체가 준 전역 메모리의 크기.
@@ -292,14 +308,14 @@ fn read_shell_id_list(data: &IDataObject) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
             let bytes = unsafe { std::slice::from_raw_parts(locked, size) }.to_vec();
             // SAFETY: 위에서 잠근 핸들.
             let _ = unsafe { GlobalUnlock(memory) };
-            parse_cida(&bytes)
+            Some(bytes)
         }
     } else {
         None
     };
     // SAFETY: GetData 가 돌려준 매체 (1번만 해제).
     unsafe { ReleaseStgMedium(&mut medium) };
-    parsed
+    copied
 }
 
 /// `CIDA` 바이트: `cidl` (u32) + 위치 `cidl + 1` 개 (u32, 블록 시작 기준, 0 = 상위 폴더) + PIDL 들.
@@ -350,7 +366,13 @@ pub fn flush_clipboard() -> AppResult<()> {
     unsafe { OleFlushClipboard() }.or_shell("클립보드 확정")
 }
 
-/// 클립보드에 파일 형식 (셸 항목 목록 · 파일 경로 목록) 이 있는지 (형식만 조회, BR-O-10). 조회 실패 =
+/// 클립보드 순번: 내용이 바뀔 때마다 오른다. 다른 앱이 지연 형식을 읽는 것만으로는 오르지 않음 (실측).
+pub fn clipboard_sequence() -> u32 {
+    // SAFETY: 인수 없는 조회 (클립보드를 열지 않음).
+    unsafe { GetClipboardSequenceNumber() }
+}
+
+/// 클립보드에 파일 형식 (셸 항목 목록 · 파일 경로 목록) 이 있는지와 순번 (형식만 조회, BR-O-10). 조회 실패 =
 /// 없음.
 pub fn clipboard_state() -> ClipboardState {
     let shell_list = registered_format(SHELL_ID_LIST).ok().map(u32::from);
@@ -359,5 +381,8 @@ pub fn clipboard_state() -> ClipboardState {
         .flatten()
         // SAFETY: 형식 번호로 존재만 조회 (클립보드를 열지 않음).
         .any(|format| unsafe { IsClipboardFormatAvailable(format) }.is_ok());
-    ClipboardState { has_files }
+    ClipboardState {
+        has_files,
+        sequence: clipboard_sequence(),
+    }
 }

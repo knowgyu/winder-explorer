@@ -23,8 +23,11 @@ use winder_core::error::{AppError, AppResult, ErrorKind};
 use winder_core::fileop::Surface;
 use winder_core::keymap::Keymap;
 use winder_core::layout::LayoutModel;
+use winder_core::search::{NameScan, ScanPhase};
 use winder_core::startup::{ExitCode, StartupStage, StartupTiming, ready_line};
-use winder_core::state::{CloseCheck, Command, DEFAULT_DPI, Effect, NoticeId, WindowState, reduce};
+use winder_core::state::{
+    CloseCheck, Command, DEFAULT_DPI, Effect, NoticeId, ResultsChange, WindowState, reduce,
+};
 use winder_core::strings::{StrKey, text, text_with};
 use winder_core::task::{ItemId, Location, PaneId};
 use winder_core::theme::{Palette, ThemeInfo};
@@ -94,7 +97,9 @@ use super::status;
 use super::theme;
 use super::toolbar::{self, Toolbar};
 use super::tree::NavTree;
-use super::watcher::{LocationWatcher, WM_APP_COLUMN_CHANGE, WM_APP_SHELL_CHANGE};
+use super::watcher::{
+    LocationWatcher, ResultsWatch, WM_APP_COLUMN_CHANGE, WM_APP_RESULTS_CHANGE, WM_APP_SHELL_CHANGE,
+};
 use super::{
     BrowserEvent, GdiFont, Painter, Sender, SolidBrush, UiEvent, WM_APP_AFTER_FIRST_FRAME,
     WM_APP_MAILBOX, WM_APP_REFS, WM_APP_RETIRE, client_rect, create_window, default_proc, fill,
@@ -1684,6 +1689,10 @@ fn main_message(inner: &Inner, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             LRESULT(0)
         }
         // U4 (C12 → UC): 칼럼뷰 열 폴더 변경 알림 (LC-36).
+        WM_APP_RESULTS_CHANGE => {
+            on_results_change(inner, wparam, lparam);
+            LRESULT(0)
+        }
         WM_APP_COLUMN_CHANGE => {
             column_ui::on_column_change(inner, wparam, lparam);
             LRESULT(0)
@@ -1752,6 +1761,8 @@ fn on_timer(inner: &Inner, id: usize) {
         TIMER_OPS_MEASURE => ops_measure::after_message(inner),
         crate::ids::TIMER_SPLIT_JOB => split_ui::on_deferred(inner),
         crate::ids::TIMER_COVER => cover::on_timer(inner),
+        crate::ids::TIMER_FILTER_REFILL => refill_filtered(inner),
+        crate::ids::TIMER_RESULTS_SORT => sort_results(inner),
         crate::ids::TIMER_SCROLL_BACK => split_ui::on_scroll_back(inner),
         crate::ids::TIMER_SESSION | crate::ids::TIMER_SESSION_DUE => session_ui::tick(inner),
         // U4 (C12): 미리보기 머묾 · 시간 감시 (LC-40 · 44), 열 감시 다시 열거 (LC-36, UC).
@@ -2063,9 +2074,9 @@ fn handle_event(inner: &Inner, event: UiEvent) {
         }
         UiEvent::JumpChosen {
             path,
-            exists,
+            check,
             new_tab,
-        } => jump_ui::chosen(inner, path, exists, new_tab),
+        } => jump_ui::checked(inner, path, check, new_tab),
         UiEvent::TreeExpanded => {
             if let Some(tree) = inner.tree() {
                 tree.tree_changed();
@@ -2255,6 +2266,14 @@ fn on_tree_selection(inner: &Inner, user: bool) {
 pub(crate) fn dispatch(inner: &Inner, command: Command) {
     // FR-62: 사용자 새로 고침 (F5 · Ctrl+R · 단추) 은 바뀐 것이 없어도 상태 표시줄로 알린다.
     let refreshed = matches!(command, Command::Refresh(_));
+    if matches!(command, Command::PasteRequested(..)) {
+        // 변경 알림을 아직 처리하지 않았어도 누른 순간의 클립보드를 요청에 담는다.
+        let clipboard = winder_shell::clipboard::clipboard_state();
+        inner
+            .queue
+            .borrow_mut()
+            .push_back(Command::ClipboardChanged(clipboard));
+    }
     inner.queue.borrow_mut().push_back(command);
     if refreshed {
         REFRESHED_AT.with(|r| r.set(Some(Instant::now())));
@@ -2382,9 +2401,19 @@ fn execute(inner: &Inner, effect: Effect, resizing: bool) {
         Effect::Exit(code) => inner.exit.set(Some(code)),
         // U2 기본 보기 · 트리 효과 (N17 · N18, 아래 "기본 보기 · 트리 효과" 절).
         Effect::ApplyView(pane, view) => apply_view(inner, pane, &view),
+        Effect::JumpFailed(path) => jump_ui::failed(inner, path),
         Effect::ApplyFilter(pane, text) => apply_filter(inner, pane, &text),
         Effect::SelectItem(pane, id) => select_item(inner, pane, &id),
         Effect::RefreshView(pane) => refresh_view(inner, pane),
+        Effect::Results(pane, change) => {
+            if let Some(browser) = inner.browser(pane) {
+                browser.change_results(inner.hwnd.get(), &change);
+            }
+            if matches!(change, ResultsChange::Done { .. }) {
+                arm_results_sort(inner);
+            }
+            refresh_status(inner);
+        }
         Effect::SyncTree(target) => sync_tree(inner, target.as_ref()),
         // U2 입력 · 창 효과 (N19 · N20).
         // U2 입력 (N20): 표시 옵션 쓰기 (사용자 조작만, LC-23) · 새 창 (BR-N-54).
@@ -2720,15 +2749,16 @@ fn refresh_strips(inner: &Inner) {
 /// 최대 처리 시간 (U1).
 fn refresh_status(inner: &Inner) {
     let pane = inner.active();
-    let (searching, filtering, location) = {
+    let (searching, filtering, location, scan) = {
         let state = inner.state.borrow();
         match state.pane(pane) {
             Some(p) => (
                 p.search.is_showing(),
                 !p.filter.text.is_empty(),
                 Some(p.location.clone()),
+                p.scan,
             ),
-            None => (false, false, None),
+            None => (false, false, None, None),
         }
     };
     let (items, selected) = {
@@ -2736,6 +2766,9 @@ fn refresh_status(inner: &Inner) {
         let count = browser.as_ref().and_then(|b| b.item_count());
         let items = count
             .map(|count| {
+                if let Some(text) = scan.and_then(|scan| scan_text(scan, count)) {
+                    return text;
+                }
                 explorer_items_text(inner, pane, location.as_ref(), count, searching, filtering)
             })
             .unwrap_or_default();
@@ -2995,8 +3028,9 @@ fn teardown(inner: &Inner) {
         }
     }
     // U6: 마지막 레이아웃 저장 · 세션 파일 정리 (정상 종료, BR-G-15 · 32).
-    session_ui::shutdown(inner);
+    // 방문 기록은 세션이 가진 설정 경로로 저장하므로 먼저 한다.
     jump_ui::shutdown();
+    session_ui::shutdown(inner);
     super::quick_jump::close();
     split_ui::teardown(inner);
     u4_teardown(inner);
@@ -3027,6 +3061,8 @@ struct ViewWiring {
     display_seen: Option<DisplayOptions>,
     /// pane 별 폴더 보기 열거 끝 (`EnumDone`) 수 · 마지막 시각 (LC-20 측정 지점, 상태 요약).
     enum_done: Vec<(PaneId, u64, Instant)>,
+    /// 비운 뒤 새 필터로 채울 차례를 기다리는 보기 (필터 문자열).
+    refills: Vec<(std::rc::Weak<ExplorerHost>, String)>,
 }
 
 /// pane 보기 상태 (새 기본 보기에 처음부터 적용, BR-N-19).
@@ -3066,9 +3102,13 @@ fn on_view_changed(inner: &Inner, pane: PaneId) {
     }
 }
 
-/// `Effect::ApplyFilter` (BR-N-28 · 29): 지금 위치에만 필터를 걸고, 보이는 항목이 바뀔 수 있으면 다시 채운다.
+/// 보기를 비운 뒤 다시 채우기까지. 셸이 이전 항목 화면을 걷는 메시지가 먼저 끝나야 새로 고침이 짧아진다 (바로 다음
+/// 메시지로는 효과 없음, 실측 measure-notes 3.4절).
+const FILTER_REFILL_MS: u32 = 30;
+
+/// `Effect::ApplyFilter` (BR-N-28 · 29): 지금 위치에만 필터를 걸고, 보이는 항목이 바뀔 수 있으면 다시 채운다. 셸
+/// 새로 고침 1번이 50 ms (NFR-03) 를 넘어 비우기와 채우기를 두 메시지로 나눈다.
 fn apply_filter(inner: &Inner, pane: PaneId, text: &str) {
-    folder_measure::point(FolderPoint::FilterApplied);
     let Some(browser) = inner.browser(pane) else {
         return;
     };
@@ -3080,9 +3120,86 @@ fn apply_filter(inner: &Inner, pane: PaneId, text: &str) {
         .unwrap_or_default();
     let folder = location.and_then(|l| location_pidl(&l).ok().map(|p| p.to_item_id()));
     let set = set.filter(|s| s.text == text.trim());
-    if browser.set_filter(folder, text, set)
-        && let Err(error) = browser.refresh()
+    if !browser.set_filter(folder, text, set) {
+        folder_measure::point(FolderPoint::FilterApplied(text.into()));
+        return;
+    }
+    if !browser.is_emptied() && !browser.empty_for_refill() {
+        refill(&browser, text);
+        return;
+    }
+    let host = Rc::downgrade(&browser);
     {
+        let refills = &mut inner.wiring.borrow_mut().refills;
+        refills.retain(|(waiting, _)| !waiting.ptr_eq(&host));
+        refills.push((host, text.to_owned()));
+    }
+    arm_refill(inner);
+}
+
+fn arm_refill(inner: &Inner) {
+    // SAFETY: 우리 주 창의 1회용 타이머 (같은 번호 = 다시 시작).
+    unsafe {
+        SetTimer(
+            Some(inner.hwnd.get()),
+            crate::ids::TIMER_FILTER_REFILL,
+            FILTER_REFILL_MS,
+            None,
+        )
+    };
+}
+
+/// 이름 검색을 마친 뒤 정렬까지. 새 화면에 항목을 더하고 바로 정렬하면 셸이 항목을 모두 잃는다 (실측 20번 중 20번,
+/// 100 ms 뒤 정렬 = 0번).
+const RESULTS_SORT_MS: u32 = 100;
+
+fn arm_results_sort(inner: &Inner) {
+    // SAFETY: 우리 주 창의 1회용 타이머 (같은 번호 = 다시 시작).
+    unsafe {
+        SetTimer(
+            Some(inner.hwnd.get()),
+            crate::ids::TIMER_RESULTS_SORT,
+            RESULTS_SORT_MS,
+            None,
+        )
+    };
+}
+
+fn sort_results(inner: &Inner) {
+    // SAFETY: 우리 주 창의 타이머를 끈다 (없는 타이머면 실패를 무시).
+    let _ = unsafe { KillTimer(Some(inner.hwnd.get()), crate::ids::TIMER_RESULTS_SORT) };
+    let mut again = false;
+    for browser in inner.browsers() {
+        again |= browser.sort_results();
+    }
+    if again {
+        arm_results_sort(inner);
+    }
+}
+
+/// 비운 보기 1개를 채운다 (남았으면 다음 메시지에). 그사이 탭을 떠나 숨은 보기도 빈 채로 두지 않는다.
+fn refill_filtered(inner: &Inner) {
+    // SAFETY: 우리 주 창의 타이머를 끈다 (없는 타이머면 실패를 무시).
+    let _ = unsafe { KillTimer(Some(inner.hwnd.get()), crate::ids::TIMER_FILTER_REFILL) };
+    let (next, more) = {
+        let refills = &mut inner.wiring.borrow_mut().refills;
+        let next = (!refills.is_empty()).then(|| refills.remove(0));
+        (next, !refills.is_empty())
+    };
+    if more {
+        arm_refill(inner);
+    }
+    if let Some((host, text)) = next
+        && let Some(browser) = host.upgrade()
+        && browser.is_emptied()
+    {
+        refill(&browser, &text);
+    }
+}
+
+fn refill(browser: &ExplorerHost, text: &str) {
+    folder_measure::point(FolderPoint::FilterApplied(text.into()));
+    if let Err(error) = browser.refresh() {
         log_debug!("필터 적용 뒤 새로 고침 실패: {error}");
     }
 }
@@ -3541,6 +3658,17 @@ fn render_input(inner: &Inner) {
             header.search.sync(search);
         }
     }
+}
+
+/// 이름 검색의 상태 표시줄 글자. 끝까지 찾았으면 `None` (색인 검색과 같은 글자).
+fn scan_text(scan: NameScan, count: i32) -> Option<String> {
+    let (key, count) = match scan.phase {
+        ScanPhase::Running => (StrKey::StatusScanning, scan.found.to_string()),
+        ScanPhase::Stopped => (StrKey::StatusScanStopped, count.to_string()),
+        ScanPhase::Limited => (StrKey::StatusScanLimited, count.to_string()),
+        ScanPhase::Complete | ScanPhase::Interrupted => return None,
+    };
+    Some(text_with(key, &[&count]))
 }
 
 /// 필터 없을 때의 항목 수를 기억하는 폴더 수.
@@ -4214,6 +4342,20 @@ fn on_device_change(inner: &Inner, wparam: WPARAM, lparam: LPARAM) {
     let hwnd = inner.hwnd.get();
     // SAFETY: 우리 주 창의 1회용 묶음 타이머 (같은 번호 = 다시 시작).
     unsafe { SetTimer(Some(hwnd), TIMER_DEVICE_BATCH, DEVICE_CHANGE_BATCH_MS, None) };
+}
+
+/// 검색 범위 안의 항목 변경 알림 1건: 결과에 있는 항목이면 목록을 고친다.
+fn on_results_change(inner: &Inner, wparam: WPARAM, lparam: LPARAM) {
+    let Some(change) = ResultsWatch::read(wparam, lparam) else {
+        return;
+    };
+    let mut changed = false;
+    for browser in inner.browsers() {
+        changed |= browser.update_results(&change);
+    }
+    if changed {
+        refresh_status(inner);
+    }
 }
 
 /// 셸 변경 알림 1건: PIDL 을 복사해 쌓고 500ms 묶음 시작 (첫 알림부터 500ms).

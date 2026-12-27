@@ -64,6 +64,40 @@ pub fn known_folders() -> Vec<KnownFolder> {
         .collect()
 }
 
+/// 빠른 이동에서 고른 폴더의 지금 상태.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderCheck {
+    /// 폴더가 있음.
+    Exists,
+    /// 드라이브 · 공유는 열리는데 그 폴더가 없음 (지워짐 · 이름 바뀜 · 파일로 바뀜).
+    Gone,
+    /// 확인할 수 없음 (접근 거부 · 빠진 드라이브 · 끊긴 네트워크). 다시 연결되면 열릴 수 있다.
+    Unreachable,
+}
+
+/// 폴더가 있는지 확인 (디스크 · 네트워크를 기다릴 수 있어 작업 스레드에서만).
+pub fn check_folder(path: &str) -> FolderCheck {
+    match std::fs::metadata(path) {
+        Ok(found) if found.is_dir() => FolderCheck::Exists,
+        Ok(_) => FolderCheck::Gone,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && root_opens(path) => {
+            FolderCheck::Gone
+        }
+        Err(_) => FolderCheck::Unreachable,
+    }
+}
+
+/// 경로의 뿌리 (드라이브 또는 `\\서버\공유`) 가 지금 열리는지. 빠진 드라이브도 "없음" 오류를 내므로 따로 본다.
+fn root_opens(path: &str) -> bool {
+    use std::path::{Component, Path};
+    let Some(Component::Prefix(prefix)) = Path::new(path).components().next() else {
+        return false;
+    };
+    let mut root = prefix.as_os_str().to_owned();
+    root.push("\\");
+    std::fs::metadata(Path::new(&root)).is_ok_and(|found| found.is_dir())
+}
+
 /// 연결된 드라이브 뿌리 (`C:\` …, 문자 순).
 pub fn drive_roots() -> Vec<String> {
     // SAFETY: 인수 없는 조회.

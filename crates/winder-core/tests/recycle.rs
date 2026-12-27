@@ -238,7 +238,7 @@ fn other_operations_finish_as_done() {
         ("new-folder", vec![made], false)
     );
     let paste = CompletedOp::Done {
-        kind: FileOpKind::Paste,
+        kind: FileOpKind::Paste { sequence: 0 },
         created: Vec::new(),
         aborted: true,
     };
