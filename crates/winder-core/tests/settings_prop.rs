@@ -12,6 +12,7 @@ use winder_core::settings::{
 };
 use winder_core::task::{ItemId, Location, PaneId};
 use winder_core::view::ViewMode;
+use winder_core::view::{SortKey, SortSpec};
 
 fn text() -> BoxedStrategy<String> {
     prop_oneof![
@@ -71,6 +72,23 @@ fn key_override() -> BoxedStrategy<KeyOverride> {
         .boxed()
 }
 
+/// 정렬: 메뉴 4종 + 열 머리글로 고른 다른 속성.
+fn sort() -> impl Strategy<Value = SortSpec> {
+    let keys = [
+        SortKey::NAME,
+        SortKey::DATE_MODIFIED,
+        SortKey::TYPE,
+        SortKey::SIZE,
+        "System.DateCreated",
+    ];
+    (proptest::sample::select(keys.to_vec()), any::<bool>()).prop_map(|(key, descending)| {
+        SortSpec {
+            key: SortKey::new(key),
+            descending,
+        }
+    })
+}
+
 /// 적용 가능한 (충돌 · 중복 · 없는 자리 없는) 재정의 목록.
 fn valid_overrides() -> BoxedStrategy<Vec<KeyOverride>> {
     proptest::collection::vec(key_override(), 0..6)
@@ -100,9 +118,10 @@ fn settings() -> BoxedStrategy<Settings> {
         proptest::collection::vec(view(), 1..=4),
         valid_overrides(),
         proptest::option::of(window_place()),
+        sort(),
     )
         .prop_map(
-            |(kind, folder, enabled, combo, layout, x, y, views, keys, window)| Settings {
+            |(kind, folder, enabled, combo, layout, x, y, views, keys, window, sort)| Settings {
                 start: StartSetting { kind, folder },
                 keys,
                 launch: LaunchSetting { enabled, combo },
@@ -115,6 +134,7 @@ fn settings() -> BoxedStrategy<Settings> {
                     },
                     views,
                     window,
+                    sort,
                 },
             },
         )

@@ -747,7 +747,7 @@ fn undo_submits_one_restore_at_a_time() {
 }
 
 /// BR-F-51 · 52 · 구현 세부 12: 복원 결과 - 찾지 못한 항목은 기록에서 빠지고 실패한 항목은 남아 다시 시도,
-/// 일부만 복원되면 "n개 중 m개 복원".
+/// 일부만 복원되면 "n개 중 m개를 복원했어요".
 #[test]
 fn not_found_items_leave_the_record_and_failed_items_stay() {
     let mut state = new_state();
@@ -765,7 +765,7 @@ fn not_found_items_leave_the_record_and_failed_items_stay() {
     let mut retry = record(2);
     retry.started_at_ms = two_item_record().started_at_ms;
     assert_eq!(state.recycle.last, Some(retry.clone()));
-    assert_eq!(banners(&state), ["2개 중 0개 복원"]);
+    assert_eq!(banners(&state), ["2개 중 0개를 복원했어요"]);
 
     let again = only_submit(&reduce(&mut state, Command::UndoRecycle));
     let report = RestoreReport {
@@ -774,10 +774,10 @@ fn not_found_items_leave_the_record_and_failed_items_stay() {
     };
     finish(&mut state, &again, TaskOutcome::Restored(report));
     assert_eq!(state.recycle.last, None);
-    assert_eq!(banners(&state), ["1개 항목을 복원했습니다"]);
+    assert_eq!(banners(&state), ["1개 항목을 복원했어요"]);
 }
 
-/// BR-F-52: 모두 찾지 못하면 안내 ("휴지통에서 찾을 수 없어 되돌릴 수 없습니다"), 기록 없음.
+/// BR-F-52: 모두 찾지 못하면 안내 ("휴지통에서 찾을 수 없어 복원하지 못했어요"), 기록 없음.
 #[test]
 fn nothing_found_in_the_recycle_bin_is_reported() {
     let mut state = new_state();

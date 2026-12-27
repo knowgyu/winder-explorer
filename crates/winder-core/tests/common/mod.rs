@@ -45,9 +45,15 @@ pub const TWO_OR_MORE_MODIFIERS: [(bool, bool, bool); 4] = [
     (true, true, true),
 ];
 
-/// BR-F-47 유효 조합: Ctrl · Alt · Shift 중 2개 이상 + 허용 키, Win 없음.
+/// BR-F-47 유효 조합: (Ctrl · Alt · Shift 중 2개 이상 + 허용 키) 또는 (Alt + 문자 · 숫자), Win 없음.
 pub fn valid_combo() -> BoxedStrategy<HotkeyCombo> {
-    (select(&TWO_OR_MORE_MODIFIERS[..]), select(allowed_keys()))
+    let characters: Vec<HotkeyKey> = allowed_keys()
+        .into_iter()
+        .filter(|key| !matches!(key, HotkeyKey::Function(_)))
+        .collect();
+    let many = (select(&TWO_OR_MORE_MODIFIERS[..]), select(allowed_keys()));
+    let alt = (Just((false, true, false)), select(characters));
+    prop_oneof![many, alt]
         .prop_map(|((ctrl, alt, shift), key)| HotkeyCombo {
             ctrl,
             alt,

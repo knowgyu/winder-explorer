@@ -150,6 +150,14 @@ pub(crate) fn startup(inner: &Inner, start: Startup) {
         });
     });
 
+    let (sort, panes) = {
+        let state = inner.state.borrow();
+        let panes: Vec<PaneId> = state.panes.iter().map(|p| p.id).collect();
+        (state.settings.last.sort.clone(), panes)
+    };
+    for pane in panes {
+        dispatch(inner, Command::SetSort(pane, sort.clone()));
+    }
     match restore {
         Some(file) => apply_restore(inner, file),
         None => {
@@ -339,6 +347,7 @@ pub(crate) fn shutdown(inner: &Inner) {
                 layout: state.layout,
                 views,
                 window: Some(placement(hwnd)).filter(|p| p.width > 0 && p.height > 0),
+                sort: state.settings.last.sort.clone(),
             };
             state.settings.to_toml()
         };

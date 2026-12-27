@@ -323,8 +323,22 @@ fn apply_sort(view: &IFolderView2, sort: &SortSpec) {
         } else {
             SORT_ASCENDING
         };
+        let wanted = SORTCOLUMN { propkey, direction };
+        // 내림차순이면 셸은 폴더를 맨 아래로 보낸다. 둘째 기준으로 폴더를 붙이면 칼럼 보기처럼 폴더가 먼저 오고,
+        // 첫 기준 (머리글 화살표 · 되읽기) 은 그대로다. 받지 않는 폴더 (휴지통) 는 기준 1개로 (실측).
+        let folders = property_key(&SortKey::new("System.IsFolder")).filter(|_| sort.descending);
+        if let Some(propkey) = folders {
+            let first = SORTCOLUMN {
+                propkey,
+                direction: SORT_DESCENDING,
+            };
+            // SAFETY: 살아 있는 폴더 보기, 정렬 기준 2개 (지역 배열).
+            if unsafe { view.SetSortColumns(&[wanted, first]) }.is_ok() {
+                return;
+            }
+        }
         // SAFETY: 살아 있는 폴더 보기, 정렬 기준 1개 (지역 배열).
-        let _ = unsafe { view.SetSortColumns(&[SORTCOLUMN { propkey, direction }]) };
+        let _ = unsafe { view.SetSortColumns(&[wanted]) };
     }
 }
 
@@ -1496,6 +1510,10 @@ impl ExplorerHost {
         }
         if read == applied {
             return None;
+        }
+        if read.sort != applied.sort && read.sort.descending {
+            // 머리글을 눌러 정하면 기준이 1개라 폴더가 아래로 간다: 폴더 먼저로 다시.
+            apply_sort(&folder_view, &read.sort);
         }
         *self.link.applied.borrow_mut() = Some(read.clone());
         let wanted = self.link.wanted.borrow().clone();

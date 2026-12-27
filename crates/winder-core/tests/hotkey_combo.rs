@@ -12,8 +12,8 @@ fn allowed_keys() -> Vec<HotkeyKey> {
         .collect()
 }
 
-/// 전수: 수정 키 4종 (Ctrl · Alt · Shift · Win) 의 16가지 x 허용 키 60개. 허용 = Ctrl · Alt · Shift 중 2개 이상,
-/// Win 없음 (240개). Win 포함 = `WinKey`, 수정 키 1개 이하 = `TooFewModifiers`. 허용 조합만 표기 → 해석 왕복.
+/// 전수: 수정 키 4종 (Ctrl · Alt · Shift · Win) 의 16가지 x 허용 키 60개. 허용 = Ctrl · Alt · Shift 중 2개 이상
+/// (240개) 또는 Alt + 문자 · 숫자 (36개), Win 없음. Win 포함 = `WinKey`, 그 밖 = `TooFewModifiers`. 허용 조합만 표기 → 해석 왕복.
 #[test]
 fn every_modifier_combination_with_every_allowed_key() {
     let keys = allowed_keys();
@@ -32,7 +32,7 @@ fn every_modifier_combination_with_every_allowed_key() {
             };
             let expected = if win {
                 Err(ComboError::WinKey)
-            } else if modifiers < 2 {
+            } else if modifiers < 2 && (!alt || matches!(key, HotkeyKey::Function(_))) {
                 Err(ComboError::TooFewModifiers)
             } else {
                 Ok(())
@@ -48,7 +48,7 @@ fn every_modifier_combination_with_every_allowed_key() {
             }
         }
     }
-    assert_eq!(allowed, 4 * 60);
+    assert_eq!(allowed, 4 * 60 + 36);
 }
 
 /// BR-F-47: 기본 = Ctrl+Alt+E. 수정 키 없음 · 단일 수정 키 (모든 앱에서 그 조합을 빼앗음) · Win 조합 (Windows
@@ -159,19 +159,19 @@ fn combination_text_parsing() {
 fn rejection_messages_explain_the_rule() {
     assert_eq!(
         ComboError::TooFewModifiers.to_string(),
-        "Ctrl · Alt · Shift 중 2개 이상을 함께 눌러야 합니다"
+        "Alt+문자처럼 누르거나 Ctrl, Alt, Shift 중 두 개 이상을 함께 누르세요"
     );
     assert_eq!(
         ComboError::WinKey.to_string(),
-        "Windows 키 조합은 Windows 가 예약해 쓸 수 없습니다"
+        "Windows 키가 들어간 조합은 쓸 수 없어요"
     );
     assert_eq!(
         ComboError::InvalidKey.to_string(),
-        "문자 · 숫자 · F1 ~ F24 키만 쓸 수 있습니다"
+        "문자, 숫자, F1~F24 키만 쓸 수 있어요"
     );
     assert_eq!(
         ComboError::UnknownToken("Space".to_owned()).to_string(),
-        "알 수 없는 키 이름입니다: Space"
+        "알 수 없는 키 이름이에요: Space"
     );
 }
 

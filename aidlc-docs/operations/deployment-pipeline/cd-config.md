@@ -87,3 +87,12 @@ git push origin v0.1.0
 - `tools/publish-public.ps1 -Tag v1.0.3` → 공개 커밋 136f8c4, Release 워크플로 51809612885 · CI 51809608734 성공
 - 받은 설치 파일 · portable SHA-256 이 `.sha256` · `winder-update.txt` (version=1.0.3) 와 일치, portable 파일 버전 1.0.3. 별도 설정 폴더로 실행해 모니터 이동 · 최대화 · 최소화 · 여러 창 · 없는 모니터 · 옛 설정 파일 확인 (모니터 3대 모두 150%, 배율이 다른 모니터는 확인 못 함) → 게시 2026-12-25T15:53:56Z (Latest)
 - `releases/latest/download/winder-update.txt` = 1.0.3. 개발 저장소 릴리스에는 같은 파일 5개를 올림 (해시 동일)
+
+## v1.0.4 (2026-12-27)
+
+- 하위 폴더 이름 검색 · 이슈 #1 ~ #11 수정 릴리스 (개발 커밋 86baff2, 사용자 요청 "1.0.4로 배포")
+- `tools/check.ps1` 통과 (자동 시험 823개 통과, 수동 10개 제외), `cargo build --workspace --release --locked` 성공
+- 개발 저장소 (private) main · 태그 `v1.0.4` push. CI · Release 워크플로는 GitHub Actions 예산 한도로 시작되지 않음 (52073934764, 52073937765)
+- `tools/publish-public.ps1 -Tag v1.0.4` → 공개 커밋 d95e2a1, Release 워크플로 52073944493 · CI 52073941135 성공. `AGENTS.md` 를 공개 제외 목록에 추가
+- 받은 설치 파일 · portable SHA-256 이 `.sha256` · `winder-update.txt` (version=1.0.4) 와 일치, portable 파일 버전 1.0.4. 별도 설정 폴더로 실행해 이름 검색과 결과 목록 갱신 확인 (설치 파일 실행 · 실제 클립보드 붙여넣기는 확인하지 않음) → 게시 2026-12-27T07:20:36Z (Latest)
+- `releases/latest/download/winder-update.txt` = 1.0.4. 개발 저장소 릴리스에는 같은 파일 5개를 올림 (해시 동일)

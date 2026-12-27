@@ -17,7 +17,7 @@ use winder_core::state::{Command, DEFAULT_DPI, Effect, NoticeKind, WindowState, 
 use winder_core::task::{ItemId, Location, PaneId};
 use winder_core::theme::ThemeInfo;
 use winder_core::toml_lite::{Value, parse};
-use winder_core::view::ViewMode;
+use winder_core::view::{SortKey, SortSpec, ViewMode};
 
 #[test]
 fn toml_subset_reads_tables_arrays_and_reports_bad_lines() {
@@ -416,4 +416,73 @@ fn restore_policy_skips_the_banner() {
         };
         assert!(fx.contains(&expected), "{fx:?}");
     }
+}
+
+fn newest_first() -> SortSpec {
+    SortSpec {
+        key: SortKey::new(SortKey::DATE_MODIFIED),
+        descending: true,
+    }
+}
+
+/// 고른 정렬은 바로 저장되고, 같은 정렬을 다시 넣으면 저장하지 않는다. 열 머리글로 고른 것 (되읽기) 도 같다.
+#[test]
+fn a_chosen_sort_is_saved_at_once() {
+    let writes = |fx: &[Effect]| {
+        fx.iter()
+            .filter(|e| matches!(e, Effect::WriteSettings(_)))
+            .count()
+    };
+    let p = PaneId(0);
+    let mut state = WindowState::new(Location::ThisPc, ThemeInfo::default(), DEFAULT_DPI);
+    let fx = reduce(&mut state, Command::SetSort(p, newest_first()));
+    assert_eq!(writes(&fx), 1);
+    assert_eq!(
+        Settings::from_toml(&state.settings.to_toml())
+            .settings
+            .last
+            .sort,
+        newest_first()
+    );
+    assert_eq!(
+        writes(&reduce(&mut state, Command::SetSort(p, newest_first()))),
+        0
+    );
+    let mut view = state.pane(p).unwrap().view.clone();
+    view.sort = SortSpec::default();
+    assert_eq!(
+        writes(&reduce(&mut state, Command::ViewReadBack(p, view))),
+        1
+    );
+    assert_eq!(state.settings.last.sort, SortSpec::default());
+}
+
+/// 다른 창에서 고른 정렬을 이어받아, 먼저 열어 둔 창이 나중에 닫혀도 옛 정렬로 덮지 않는다. 지금 화면은 그대로.
+#[test]
+fn a_sort_chosen_in_another_window_is_kept() {
+    let mut state = WindowState::new(Location::ThisPc, ThemeInfo::default(), DEFAULT_DPI);
+    state.settings.last.views = vec![ViewMode::Column];
+    let mut other = Settings::default();
+    other.last.sort = newest_first();
+    reduce(&mut state, Command::SettingsReloaded(Box::new(other)));
+    assert_eq!(state.settings.last.sort, newest_first());
+    assert_eq!(state.settings.last.views, vec![ViewMode::Column]);
+    assert_eq!(
+        state.pane(PaneId(0)).unwrap().view.sort,
+        SortSpec::default()
+    );
+}
+
+/// 1.0.4 까지의 파일 (정렬 줄 없음) 은 이름순이고, 고칠 항목으로 세지 않는다.
+#[test]
+fn settings_without_a_sort_load_cleanly() {
+    let text: String = Settings::default()
+        .to_toml()
+        .lines()
+        .filter(|l| !l.starts_with("sort"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let report = Settings::from_toml(&text);
+    assert_eq!(report.settings, Settings::default());
+    assert!(report.replaced.is_empty(), "{:?}", report.replaced);
 }

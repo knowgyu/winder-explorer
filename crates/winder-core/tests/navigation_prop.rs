@@ -264,7 +264,7 @@ proptest! {
                 ViewOp::ReadBack(view) => {
                     model = view.clone();
                     let effects = reduce(&mut state, Command::ViewReadBack(P0, view));
-                    prop_assert!(effects.is_empty());
+                    prop_assert!(effects.iter().all(|e| matches!(e, Effect::WriteSettings(_))));
                     effects
                 }
                 ViewOp::Arrive(n) => {
@@ -276,7 +276,10 @@ proptest! {
                 ViewOp::Refresh => reduce(&mut state, Command::Refresh(P0)),
             };
             if matches!(op, ViewOp::Mode(_) | ViewOp::Sort(_) | ViewOp::Group(_)) {
-                prop_assert_eq!(&effects, &vec![Effect::ApplyView(P0, model.clone())]);
+                // 정렬은 새 창에서도 쓰게 저장까지 한다.
+                let mut shown = effects.clone();
+                shown.retain(|e| !matches!(e, Effect::WriteSettings(_)));
+                prop_assert_eq!(&shown, &vec![Effect::ApplyView(P0, model.clone())]);
             }
             prop_assert_eq!(&state.panes[0].view, &model, "{:?}", op);
         }

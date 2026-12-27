@@ -164,6 +164,7 @@ const POLICIES: [(RestorePolicy, StrKey); 3] = [
     (RestorePolicy::Never, StrKey::RestorePolicyNever),
 ];
 const VIEWS: [(ViewMode, StrKey); 9] = [
+    (ViewMode::Column, StrKey::ViewColumn),
     (
         ViewMode::Icons {
             size_px: ICON_EXTRA_LARGE,
@@ -192,7 +193,6 @@ const VIEWS: [(ViewMode, StrKey); 9] = [
     (ViewMode::Details, StrKey::ViewDetails),
     (ViewMode::Tiles, StrKey::ViewTiles),
     (ViewMode::Content, StrKey::ViewContent),
-    (ViewMode::Column, StrKey::ViewColumn),
 ];
 
 /// 배치 (DIP): 왼쪽 열 너비 · 오른쪽 시작 · 여백 · 기본 · 최소 크기.

@@ -279,8 +279,10 @@ pub const FILE_BUTTON_WIDTH_DIP: (i32, i32) = (36, 26);
 pub const MENU_BUTTON_WIDTH_DIP: (i32, i32) = (96, 44);
 /// 파일 조작 단추 사이 간격 (DIP, 한 묶음으로 보이게 좁게).
 pub const FILE_BUTTON_GAP_DIP: i32 = 2;
-/// 명령 모음 바깥 여백 · 묶음 사이 · 메뉴 단추 사이 간격 (DIP).
+/// 명령 모음 바깥 여백 · 메뉴 단추 사이 간격 (DIP). 좁은 폭에서는 묶음 사이도 이 값.
 pub const COMMAND_PADDING_DIP: i32 = 8;
+/// 보통 크기에서 파일 조작 묶음과 메뉴 묶음 사이 간격 (DIP). 한 줄로 이어져 보이지 않게 넓게.
+pub const COMMAND_GROUP_GAP_DIP: i32 = 24;
 
 /// 명령 모음 단추 배치 결과 (툴바 창 클라이언트 좌표). `None` = 자리가 모자라 감춤.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -296,7 +298,7 @@ pub struct CommandBarLayout {
 }
 
 /// 명령 모음 배치 (순수 함수, BR-O-41): 왼쪽부터 [파일 조작 7개] [보기 · 정렬 · 그룹 · 표시] [`extra_widths_dip`
-/// 고정 폭 단추]. 보통 크기로 다 들어가지 않으면 파일 조작 · 메뉴 단추를 좁은 폭 크기로 줄이고, 그래도 넘치는
+/// 고정 폭 단추]. 보통 크기면 파일 조작과 메뉴 사이를 넓게 띄우고, 고정 폭 단추 (설정) 는 오른쪽 끝에 붙인다. 보통 크기로 다 들어가지 않으면 파일 조작 · 메뉴 단추를 좁은 폭 크기로 줄이고, 그래도 넘치는
 /// 단추는 뒤에서부터 감춘다 (넘친 단추부터 끝까지 `None`, debug 단추가 먼저 빠짐). 높이는
 /// [`COMMAND_BUTTON_HEIGHT_DIP`] (막대보다 높으면 막대 높이), 세로 가운데. 결과 사각형은 모두 `bar` 안이고 서로
 /// 겹치지 않는다.
@@ -323,13 +325,14 @@ pub fn command_bar_layout(bar: Rect, dpi: u32, extra_widths_dip: &[i32]) -> Comm
         let w = scale((*w).max(0), dpi);
         (2, w, w)
     }));
-    // 앞 단추와의 간격: 같은 파일 묶음 안 = 좁은 간격, 그 밖 (맨 앞 포함) = 여백.
-    let gap_before = |index: usize| -> i32 {
+    // 앞 단추와의 간격: 같은 파일 묶음 안 = 좁은 간격, 파일 조작 → 메뉴 (보통 크기) = 넓은 간격, 그 밖 = 여백.
+    let gap_before = |index: usize, compact: bool| -> i32 {
         match index
             .checked_sub(1)
             .map(|prev| (slots[prev].0, slots[index].0))
         {
             Some((0, 0)) => file_gap,
+            Some((0, 1)) if !compact => scale(COMMAND_GROUP_GAP_DIP, dpi),
             _ => pad,
         }
     };
@@ -337,7 +340,7 @@ pub fn command_bar_layout(bar: Rect, dpi: u32, extra_widths_dip: &[i32]) -> Comm
         let buttons: i32 = slots
             .iter()
             .enumerate()
-            .map(|(i, s)| gap_before(i) + if compact { s.2 } else { s.1 })
+            .map(|(i, s)| gap_before(i, compact) + if compact { s.2 } else { s.1 })
             .sum();
         buttons + pad
     };
@@ -352,7 +355,7 @@ pub fn command_bar_layout(bar: Rect, dpi: u32, extra_widths_dip: &[i32]) -> Comm
     let mut overflow = false;
     for (i, slot) in slots.iter().enumerate() {
         let width = if compact { slot.2 } else { slot.1 };
-        let start = left + gap_before(i);
+        let start = left + gap_before(i, compact);
         let end = start + width;
         if overflow || width <= 0 || height <= 0 || end > limit {
             overflow = true;
@@ -361,6 +364,13 @@ pub fn command_bar_layout(bar: Rect, dpi: u32, extra_widths_dip: &[i32]) -> Comm
         }
         rects.push(Some(Rect::new(start, top, end, top + height)));
         left = end;
+    }
+    if !compact && !overflow {
+        // 고정 폭 단추를 오른쪽 끝으로 (사이 간격은 그대로).
+        let shift = (limit - left).max(0);
+        for rect in rects.iter_mut().skip(FILE_BUTTON_COUNT + MENU_BUTTON_COUNT) {
+            *rect = rect.map(|r| Rect::new(r.left + shift, r.top, r.right + shift, r.bottom));
+        }
     }
     let mut rest = rects.into_iter();
     let file = std::array::from_fn(|_| rest.next().flatten());

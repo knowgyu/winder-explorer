@@ -177,6 +177,8 @@ pub const IDC_SIDE_DIVIDER: u16 = 104;
 
 /// 명령 모음 보기 메뉴: 칼럼 (9번째 항목, `SetViewMode(Column)`). `+ 8` = 표준이 아닌 지금 모드 자리.
 pub const IDC_VIEW_MENU_COLUMN: u16 = IDC_VIEW_MENU_FIRST + 9;
+/// 명령 모음 보기 메뉴의 "아이콘" (크기 4종을 묶은 줄).
+pub const IDC_VIEW_MENU_ICONS: u16 = IDC_VIEW_MENU_FIRST + 10;
 /// 명령 모음 표시 메뉴: 미리보기 창 (`ToggleSidePanel(Preview)`).
 pub const IDC_SHOW_MENU_PREVIEW_PANE: u16 = IDC_SHOW_MENU_FIRST + 8;
 /// 명령 모음 표시 메뉴: 세부 정보 창 (`ToggleSidePanel(Details)`).

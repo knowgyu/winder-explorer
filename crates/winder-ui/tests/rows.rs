@@ -158,10 +158,10 @@ fn wheel_scrolls_lines_of_rows() {
     assert_eq!(wheel_scroll(-120, 0, ROW), 24);
 }
 
-/// 기본 행 높이 상수 (DIP).
+/// 칼럼 줄 높이 (DIP) = 자세히 보기의 줄 높이.
 #[test]
-fn row_height_is_24_dip() {
-    assert_eq!(ROW_HEIGHT_DIP, ROW);
+fn row_height_matches_the_details_view() {
+    assert_eq!(ROW_HEIGHT_DIP, 28);
 }
 
 /// U4 칼럼뷰 열 단위 가상화 (계획 Step C15, BR-C-56 · LC-38): 열마다 자기 세로 위치로 보이는 행 · 보관 행을

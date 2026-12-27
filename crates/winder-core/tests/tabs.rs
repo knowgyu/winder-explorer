@@ -329,3 +329,17 @@ fn a_filter_waiting_for_its_result_is_resumed_on_return() {
     assert!(fx.iter().any(|e| matches!(e, Effect::SubmitTask(t)
         if matches!(&t.kind, TaskKind::FilterNames { location, text } if *location == folder(1) && text == "05"))));
 }
+
+/// 새 탭은 정렬까지 이어받는다 (전에는 이름순으로 돌아갔다).
+#[test]
+fn new_tab_keeps_the_sort() {
+    let mut state = new_state();
+    arrive(&mut state, &folder(1));
+    let sort = winder_core::view::SortSpec {
+        key: winder_core::view::SortKey::new(winder_core::view::SortKey::DATE_MODIFIED),
+        descending: true,
+    };
+    reduce(&mut state, Command::SetSort(P0, sort.clone()));
+    reduce(&mut state, Command::NewTab);
+    assert_eq!(state.pane(P0).expect("pane").view.sort, sort);
+}

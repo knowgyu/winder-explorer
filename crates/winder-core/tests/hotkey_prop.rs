@@ -337,8 +337,8 @@ proptest! {
         prop_assert!(with_win.parse::<HotkeyCombo>().is_err(), "{}", with_win);
     }
 
-    /// BR-F-47 (범위 밖 키를 포함한 입력 공간 전체): 허용 = Ctrl · Alt · Shift 중 2개 이상 + A ~ Z · 0 ~ 9 ·
-    /// F1 ~ F24, Win 없음. 허용 조합만 표기 → 해석 왕복.
+    /// BR-F-47 (범위 밖 키를 포함한 입력 공간 전체): 허용 = (Ctrl · Alt · Shift 중 2개 이상 + A ~ Z · 0 ~ 9 ·
+    /// F1 ~ F24) 또는 (Alt + A ~ Z · 0 ~ 9), Win 없음. 허용 조합만 표기 → 해석 왕복.
     #[test]
     fn the_combination_rule_over_the_whole_input_space(combo in any_combo()) {
         let key_ok = match combo.key {
@@ -347,7 +347,8 @@ proptest! {
             HotkeyKey::Function(n) => (1..=24).contains(&n),
         };
         let modifiers = [combo.ctrl, combo.alt, combo.shift].iter().filter(|&&m| m).count();
-        let allowed = key_ok && !combo.win && modifiers >= 2;
+        let alt_character = combo.alt && !matches!(combo.key, HotkeyKey::Function(_));
+        let allowed = key_ok && !combo.win && (modifiers >= 2 || alt_character);
         prop_assert_eq!(combo.validate().is_ok(), allowed);
         prop_assert_eq!(combo.to_string().parse::<HotkeyCombo>() == Ok(combo), allowed);
     }

@@ -226,7 +226,7 @@ fn ensure_slots(state: &mut WindowState) {
     }
 }
 
-/// 새 탭 (FR-51): 활성 pane 의 위치 · 보기 모드로 1분할 탭을 지금 탭 오른쪽에 만들고 그 탭으로.
+/// 새 탭 (FR-51): 활성 pane 의 위치 · 보기 상태 (보기 모드 · 정렬 · 그룹) 로 1분할 탭을 지금 탭 오른쪽에 만들고 그 탭으로.
 pub(super) fn new_tab(state: &mut WindowState, fx: &mut Vec<Effect>) {
     ensure_slots(state);
     if state.tabs.slots.len() >= TAB_LIMIT {
@@ -236,7 +236,7 @@ pub(super) fn new_tab(state: &mut WindowState, fx: &mut Vec<Effect>) {
         return;
     };
     let mut model = PaneModel::new(PaneId(0), source.location_to_copy());
-    model.view.mode = source.view.mode;
+    model.view = source.view.clone();
     // 위치 표시 (구간 · 편집 문자열) 도 복사: 없으면 새 탭의 주소창 구간 · 사이드바 현재 위치 표시가 다음 이동까지 빈다.
     model.address.described = source
         .address

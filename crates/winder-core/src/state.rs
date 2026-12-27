@@ -1434,6 +1434,7 @@ pub fn reduce(state: &mut WindowState, command: Command) -> Vec<Effect> {
         Command::SetViewMode(pane, mode) => set_view_mode(state, pane, mode, &mut fx),
         Command::SetSort(pane, sort) => {
             update_view(state, pane, &mut fx, |view| view.sort = sort);
+            remember_sort(state, pane, &mut fx);
             if let Some(index) = state.pane_index(pane) {
                 columns::resort(state, index);
             }
@@ -1445,6 +1446,7 @@ pub fn reduce(state: &mut WindowState, command: Command) -> Vec<Effect> {
             if let Some(p) = state.pane_mut(pane) {
                 p.view = view;
             }
+            remember_sort(state, pane, &mut fx);
         }
         Command::ToggleDisplayOption(option) => {
             let value = !state.display.get(option);
@@ -1626,7 +1628,9 @@ pub fn reduce(state: &mut WindowState, command: Command) -> Vec<Effect> {
         Command::OpenSettings => fx.push(Effect::ShowSettings),
         Command::SettingsSaved(settings) => settings_saved(state, *settings, &mut fx),
         Command::SettingsReloaded(settings) => {
-            let last = state.settings.last.clone();
+            // 레이아웃 · 창 자리는 이 창의 값, 정렬은 다른 창에서 고른 것도 이어받는다.
+            let mut last = state.settings.last.clone();
+            last.sort = settings.last.sort.clone();
             state.settings = Settings { last, ..*settings };
             fx.push(Effect::UseKeymap);
         }
@@ -2645,6 +2649,21 @@ fn update_view(
     }
 }
 
+/// 고른 정렬을 새 창 · 재시작 뒤에도 쓰게 바로 저장. 검색 결과에서 고른 정렬은 그 결과에만 쓴다.
+fn remember_sort(state: &mut WindowState, pane: PaneId, fx: &mut Vec<Effect>) {
+    let Some(sort) = state
+        .pane(pane)
+        .filter(|p| !p.search.is_showing())
+        .map(|p| p.view.sort.clone())
+    else {
+        return;
+    };
+    if state.settings.last.sort != sort {
+        state.settings.last.sort = sort;
+        fx.push(Effect::WriteSettings(state.settings.to_toml()));
+    }
+}
+
 /// 이름 필터 (BR-N-27 ~ 29 · 35): 검색 중이면 무시, 같은 필터면 무시.
 fn filter_changed(state: &mut WindowState, pane: PaneId, input: &str, fx: &mut Vec<Effect>) {
     let Some(p) = state.pane_mut(pane) else {
@@ -3136,7 +3155,7 @@ fn settings_saved(state: &mut WindowState, settings: Settings, fx: &mut Vec<Effe
     let launch_changed = settings.launch != state.settings.launch;
     let win_e_changed = settings.general.win_e != state.settings.general.win_e;
     let mut settings = settings;
-    // `last` 는 창을 닫을 때만 바뀐다 (BR-G-15): 설정 창 사본의 값 대신 지금 값을 유지.
+    // `last` 는 설정 창에서 바꾸지 않는다 (BR-G-15): 설정 창 사본의 값 대신 지금 값을 유지.
     settings.last = state.settings.last.clone();
     state.settings = settings;
     fx.push(Effect::UseKeymap);
@@ -3392,7 +3411,7 @@ mod tests {
             Command::TaskFinished(second.key, second.generation, outcome),
         );
         assert_eq!(state.recycle.last.as_ref().map(|r| r.items.len()), Some(1));
-        assert!(messages(&state).contains(&"2개 중 1개 복원".to_owned()));
+        assert!(messages(&state).contains(&"2개 중 1개를 복원했어요".to_owned()));
     }
 
     #[cfg(debug_assertions)]
@@ -3469,7 +3488,7 @@ mod tests {
         );
         assert_eq!(
             messages(&state),
-            ["경로를 열지 못했습니다: Z:\\x (찾을 수 없음)"]
+            ["경로를 열지 못했어요: Z:\\x (찾을 수 없음)"]
         );
     }
 

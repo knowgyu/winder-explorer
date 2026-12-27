@@ -121,6 +121,11 @@ impl SortKey {
         &self.0
     }
 
+    /// 처음 고를 때 내림차순인지 (탐색기처럼 날짜 = 최근 먼저, 크기 = 큰 것 먼저).
+    pub fn starts_descending(&self) -> bool {
+        matches!(self.as_str(), Self::DATE_MODIFIED | Self::SIZE)
+    }
+
     /// 명령 모음 4가지의 표시 이름. 그 밖의 속성은 `None` (화면 계층이 셸 속성 표시 이름을 쓴다).
     pub fn label(&self) -> Option<&'static str> {
         let key = match self.as_str() {

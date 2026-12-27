@@ -36,15 +36,15 @@ fn placeholders_match_the_argument_count() {
 fn text_with_fills_placeholders_by_number() {
     assert_eq!(
         text_with(StrKey::StatusFiltered, &["3", "120"]),
-        "필터: 3개 표시 (전체 120개)"
+        "전체 120개 중 3개 표시"
     );
     assert_eq!(
         text_with(StrKey::PathNotFound, &[r"C:\없음"]),
-        r"'C:\없음' 경로를 찾을 수 없습니다. 철자를 확인한 뒤 다시 시도하세요."
+        r"'C:\없음' 경로를 찾을 수 없어요. 철자를 확인하고 다시 시도하세요."
     );
     assert_eq!(
         text_with(StrKey::LocationGone, &["USB (E:)"]),
-        "'USB (E:)' 위치를 찾을 수 없어 상위 위치로 이동합니다"
+        "'USB (E:)' 위치를 찾을 수 없어 상위 폴더로 이동했어요"
     );
     assert_eq!(text_with(StrKey::ThisPc, &[]), text(StrKey::ThisPc));
 }
@@ -55,14 +55,14 @@ fn design_texts_are_in_the_table() {
     for (key, expected) in [
         (StrKey::ThisPc, "내 PC"),
         (StrKey::Desktop, "바탕 화면"),
-        (StrKey::NavigationFailed, "폴더를 열지 못했습니다: {0}"),
+        (StrKey::NavigationFailed, "폴더를 열지 못했어요: {0}"),
         (
             StrKey::NotIndexed,
-            "색인되지 않은 위치라 검색이 느릴 수 있습니다",
+            "Windows가 미리 정리해 두지 않은 폴더라 검색이 느릴 수 있어요",
         ),
         (StrKey::SearchResultsTitle, "검색 결과: {0}"),
         (StrKey::CrumbMenuLoading, "불러오는 중..."),
-        (StrKey::CrumbMenuFailed, "폴더를 열 수 없습니다"),
+        (StrKey::CrumbMenuFailed, "폴더를 열 수 없음"),
         (StrKey::StatusItems, "{0}개 항목"),
         (StrKey::StatusSelected, "{0}개 선택"),
         (StrKey::StatusSearchResults, "검색 결과 {0}개"),
@@ -93,9 +93,9 @@ fn file_operation_texts_are_in_the_table() {
         (StrKey::NewFolderName, "새 폴더"),
         (
             StrKey::NameForbidden,
-            "파일 이름에는 다음 문자를 사용할 수 없습니다: {0}",
+            "파일 이름에 쓸 수 없는 문자예요: {0}",
         ),
-        (StrKey::OpNotStarted, "파일 작업을 시작하지 못했습니다: {0}"),
+        (StrKey::OpNotStarted, "파일 작업을 시작하지 못했어요: {0}"),
         (StrKey::StatusFileOps, "파일 작업 {0}건 진행 중"),
     ] {
         assert_eq!(text(key), expected, "{key:?}");
@@ -126,10 +126,13 @@ fn column_view_texts_are_in_the_table() {
         (StrKey::ShowDetailsPane, "세부 정보 창"),
         (StrKey::ColumnStateLoading, "불러오는 중..."),
         (StrKey::ColumnStateEmpty, "비어 있음"),
-        (StrKey::ColumnStateFailed, "이 폴더를 열 수 없습니다"),
-        (StrKey::PreviewUnavailable, "미리 볼 수 없습니다"),
+        (StrKey::ColumnStateFailed, "폴더를 열 수 없음"),
+        (StrKey::PreviewUnavailable, "미리 볼 수 없어요"),
         (StrKey::PreviewManyItems, "{0}개 항목"),
-        (StrKey::PreviewSelectFile, "미리 볼 파일을 선택하세요"),
+        (
+            StrKey::PreviewSelectFile,
+            "파일을 선택하면 미리보기가 나와요",
+        ),
         (StrKey::DetailsManySelected, "{0}개 항목 선택"),
     ] {
         assert_eq!(text(key), expected, "{key:?}");

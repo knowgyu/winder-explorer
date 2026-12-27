@@ -164,7 +164,7 @@ pub(crate) mod tabs_ui;
 use super::preview_host::{self, PreviewHost};
 use crate::ids::{
     IDC_SHOW_MENU_DETAILS_PANE, IDC_SHOW_MENU_PREVIEW_PANE, IDC_VIEW_MENU_COLUMN,
-    TIMER_COLUMN_RESCAN, TIMER_PREVIEW_SETTLE, TIMER_PREVIEW_WATCH,
+    IDC_VIEW_MENU_ICONS, TIMER_COLUMN_RESCAN, TIMER_PREVIEW_SETTLE, TIMER_PREVIEW_WATCH,
 };
 use winder_core::preview::{
     PREVIEW_CANCEL_GRACE, PREVIEW_SETTLE, PREVIEW_TIMEOUT, PreviewPhase, PreviewSlot, SidePanel,
@@ -4000,23 +4000,26 @@ fn property_label(key: &SortKey) -> String {
     }
 }
 
+/// 메뉴 이름 + 지금 쓰는 단축키 (설정에서 바꾼 키, 비웠으면 이름만).
+fn with_key(inner: &Inner, label: &str, action: winder_core::keymap::KeyAction) -> String {
+    let input = inner.input.borrow();
+    match input.keymap.bindings().iter().find(|b| b.action == action) {
+        Some(b) => format!("{label}\t{}", winder_core::settings::chord_text(b.chord)),
+        None => label.to_owned(),
+    }
+}
+
 /// U5 레이아웃 메뉴 (BR-S-19): 5항목 + 단축키 문구, 지금 레이아웃 체크.
 fn show_layout_menu(inner: &Inner, button: HWND) {
+    use winder_core::keymap::KeyAction;
     use winder_core::layout::LayoutKind;
     let current = inner.state.borrow().layout.kind;
     let entries: Vec<MenuEntry> = (0u16..)
         .zip(LayoutKind::ALL)
         .map(|(n, kind)| {
-            let (label, key) = match kind {
-                LayoutKind::One => (StrKey::LayoutOne, "Ctrl+Alt+1"),
-                LayoutKind::TwoColumns => (StrKey::LayoutTwoColumns, "Ctrl+Alt+2"),
-                LayoutKind::TwoRows => (StrKey::LayoutTwoRows, "Ctrl+Alt+Shift+2"),
-                LayoutKind::Three => (StrKey::LayoutThree, "Ctrl+Alt+3"),
-                LayoutKind::Four => (StrKey::LayoutFour, "Ctrl+Alt+4"),
-            };
             menu_item(
                 crate::ids::IDC_LAYOUT_MENU_FIRST + n,
-                format!("{}\t{key}", text(label)),
+                with_key(inner, kind.label(), KeyAction::SetLayout(kind)),
                 kind == current,
             )
         })
@@ -4042,32 +4045,49 @@ fn show_command_menu(inner: &Inner, id: u16, button: HWND) {
     let menu_keys: Vec<SortKey> = SortKey::MENU.iter().map(|k| SortKey::new(*k)).collect();
     match id {
         IDC_TOOLBAR_VIEW => {
-            let mut entries = Vec::new();
-            if !ViewMode::STANDARD.contains(&view.mode) && view.mode != ViewMode::Column {
-                entries.push(MenuEntry::Item {
-                    id: IDC_VIEW_MENU_FIRST + 8,
-                    label: view.mode.label(),
-                    checked: true,
-                    enabled: false,
-                });
-                entries.push(MenuEntry::Separator);
-            }
-            for (n, mode) in (0u16..).zip(ViewMode::STANDARD) {
-                entries.push(menu_item(
-                    IDC_VIEW_MENU_FIRST + n,
-                    mode.label(),
+            use winder_core::keymap::KeyAction;
+            // 자주 쓰는 칼럼을 맨 위에. 아이콘 크기 4종은 한 줄로 (크기 = Ctrl+휠 · Ctrl+Shift+1 ~ 4).
+            let mut entries = vec![
+                menu_item(
+                    IDC_VIEW_MENU_COLUMN,
+                    with_key(inner, &ViewMode::Column.label(), KeyAction::ViewColumn),
+                    view.mode == ViewMode::Column,
+                ),
+                MenuEntry::Separator,
+            ];
+            let item = |mode: ViewMode| {
+                let n = ViewMode::STANDARD.iter().position(|m| *m == mode);
+                menu_item(
+                    IDC_VIEW_MENU_FIRST + n.and_then(|n| u16::try_from(n).ok()).unwrap_or(0),
+                    with_key(inner, &mode.label(), KeyAction::SetViewMode(mode)),
                     mode == view.mode,
-                ));
-            }
-            // U4 (C12): 9번째 "칼럼" (BR-C-01).
+                )
+            };
+            entries.extend(
+                [
+                    ViewMode::Details,
+                    ViewMode::List,
+                    ViewMode::Tiles,
+                    ViewMode::Content,
+                ]
+                .map(item),
+            );
+            entries.push(MenuEntry::Separator);
+            let icons = matches!(view.mode, ViewMode::Icons { .. });
             entries.push(menu_item(
-                IDC_VIEW_MENU_COLUMN,
-                ViewMode::Column.label(),
-                view.mode == ViewMode::Column,
+                IDC_VIEW_MENU_ICONS,
+                text(StrKey::ViewIcons),
+                icons,
             ));
             let picked = popup_menu(inner, button, &entries).and_then(|id| {
                 if id == IDC_VIEW_MENU_COLUMN {
                     return Some(ViewMode::Column);
+                }
+                if id == IDC_VIEW_MENU_ICONS {
+                    // 이미 아이콘이면 지금 크기 그대로.
+                    return (!icons).then_some(ViewMode::Icons {
+                        size_px: winder_core::view::ICON_LARGE,
+                    });
                 }
                 id.checked_sub(IDC_VIEW_MENU_FIRST)
                     .and_then(|n| ViewMode::STANDARD.get(usize::from(n)).copied())
@@ -4112,10 +4132,15 @@ fn show_command_menu(inner: &Inner, id: u16, button: HWND) {
                 return;
             };
             let sort = match n {
-                0..=3 => SortSpec {
-                    key: menu_keys[usize::from(n)].clone(),
-                    descending: current.descending,
-                },
+                0..=3 => {
+                    let key = menu_keys[usize::from(n)].clone();
+                    let descending = if key == current.key {
+                        current.descending
+                    } else {
+                        key.starts_descending()
+                    };
+                    SortSpec { key, descending }
+                }
                 5 | 6 => SortSpec {
                     key: current.key,
                     descending: n == 6,

@@ -173,6 +173,7 @@ pub(super) fn restore(
         }
         let mut model = PaneModel::new(pane.id, pane.location.clone());
         model.view.mode = pane.view;
+        model.view.sort = state.settings.last.sort.clone();
         model.residency = Residency::Parked;
         let at = state.panes.partition_point(|p| p.id < pane.id);
         state.panes.insert(at, model);

@@ -5,11 +5,11 @@
 use winder_core::layout::{LayoutKind, LayoutModel, Ratios, Splitter};
 use winder_ui::geometry::{Rect, scale};
 use winder_ui::layout::{
-    BANNER_ROW_HEIGHT_DIP, COMMAND_BUTTON_HEIGHT_DIP, COMMAND_PADDING_DIP, CommandBarLayout,
-    FILE_BUTTON_COUNT, FILE_BUTTON_GAP_DIP, FILE_BUTTON_WIDTH_DIP, LayoutInput, MAX_BANNER_ROWS,
-    MENU_BUTTON_COUNT, MENU_BUTTON_WIDTH_DIP, MIN_WINDOW_SIZE_DIP, MainLayout, PANE_GAP_DIP,
-    PANE_HEADER_HEIGHT_DIP, PANE_STRIP_HEIGHT_DIP, STATUS_HEIGHT_DIP, TOOLBAR_HEIGHT_DIP,
-    TREE_WIDTH_DIP, command_bar_layout, main_layout,
+    BANNER_ROW_HEIGHT_DIP, COMMAND_BUTTON_HEIGHT_DIP, COMMAND_GROUP_GAP_DIP, COMMAND_PADDING_DIP,
+    CommandBarLayout, FILE_BUTTON_COUNT, FILE_BUTTON_GAP_DIP, FILE_BUTTON_WIDTH_DIP, LayoutInput,
+    MAX_BANNER_ROWS, MENU_BUTTON_COUNT, MENU_BUTTON_WIDTH_DIP, MIN_WINDOW_SIZE_DIP, MainLayout,
+    PANE_GAP_DIP, PANE_HEADER_HEIGHT_DIP, PANE_STRIP_HEIGHT_DIP, STATUS_HEIGHT_DIP,
+    TOOLBAR_HEIGHT_DIP, TREE_WIDTH_DIP, command_bar_layout, main_layout,
 };
 
 fn input(width: i32, height: i32, dpi: u32, banner_rows: usize, strips: &[bool]) -> LayoutInput {
@@ -311,8 +311,8 @@ fn assert_command_bar(layout: &CommandBarLayout, bar: Rect) {
     }
 }
 
-/// 넓은 창: 파일 조작 7개가 맨 앞 (Windows 11 탐색기 순서), 보통 크기, 좁은 간격으로 한 묶음, 그 뒤 여백 하나를 두고
-/// 보기 드롭다운 · 정렬 · 그룹 · 표시, 그 뒤 debug 단추. 높이 28 DIP 세로 가운데.
+/// 넓은 창: 파일 조작 7개가 맨 앞 (Windows 11 탐색기 순서), 보통 크기, 좁은 간격으로 한 묶음, 그 뒤 넓은 간격을 두고
+/// 보기 드롭다운 · 정렬 · 그룹 · 표시, 설정 · debug 단추는 오른쪽 끝. 높이 28 DIP 세로 가운데.
 #[test]
 fn file_buttons_come_first_then_the_view_menu() {
     let bar = Rect::new(0, 0, 1200, TOOLBAR_HEIGHT_DIP);
@@ -335,7 +335,7 @@ fn file_buttons_come_first_then_the_view_menu() {
     let view = layout.menus[0].unwrap();
     assert_eq!(
         view.left - file[FILE_BUTTON_COUNT - 1].right,
-        COMMAND_PADDING_DIP
+        COMMAND_GROUP_GAP_DIP
     );
     assert_eq!(layout.menus.len(), MENU_BUTTON_COUNT);
     for menu in layout.menus.iter().flatten() {
@@ -343,10 +343,11 @@ fn file_buttons_come_first_then_the_view_menu() {
     }
     let column = layout.extras[0].unwrap();
     assert_eq!(column.width(), DEBUG_EXTRAS_DIP[0]);
-    assert_eq!(
-        column.left - layout.menus[MENU_BUTTON_COUNT - 1].unwrap().right,
-        COMMAND_PADDING_DIP
+    assert!(
+        column.left - layout.menus[MENU_BUTTON_COUNT - 1].unwrap().right >= COMMAND_PADDING_DIP
     );
+    let last = layout.extras.last().unwrap().unwrap();
+    assert_eq!(bar.right - last.right, COMMAND_PADDING_DIP);
 }
 
 /// 최소 창 너비 (480 DIP, 창 테두리를 넉넉히 뺀 440 DIP 클라이언트) 에서 배율과 상관없이 release 단추 11개 (파일

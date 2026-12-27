@@ -316,7 +316,7 @@ mod tests {
         let text = startup_failure_message(StartupStage::TreeCreate, "x", Some(r"C:\l.log"));
         assert_eq!(
             text,
-            "Winder 를 시작하지 못했습니다: 폴더 트리 생성 (x)\n\n로그: C:\\l.log"
+            "Winder를 시작하지 못했어요: 폴더 트리 생성 (x)\n\n로그: C:\\l.log"
         );
         assert!(!startup_failure_message(StartupStage::ComInit, "x", None).contains("로그"));
     }

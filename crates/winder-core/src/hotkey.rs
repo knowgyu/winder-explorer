@@ -117,7 +117,7 @@ pub enum ComboError {
     InvalidKey,
     /// Windows 키 포함.
     WinKey,
-    /// Ctrl · Alt · Shift 중 2개 미만.
+    /// 수정 키가 모자람 (Ctrl · Alt · Shift 중 2개 이상도, Alt + 문자 · 숫자도 아님).
     TooFewModifiers,
 }
 
@@ -153,13 +153,22 @@ impl HotkeyCombo {
         usize::from(self.ctrl) + usize::from(self.alt) + usize::from(self.shift)
     }
 
-    /// 조합 검증 (BR-F-47): Ctrl · Alt · Shift 중 2개 이상 + 문자 · 숫자 · F1 ~ F24, Win 키 없음.
+    /// Alt + 문자 · 숫자. 모든 앱에서 그 조합을 가져오지만 (메뉴 글쇠) 사용자가 고르면 허용한다. Alt+F4 같은
+    /// Windows 조합이 있는 F 키와, 글자 입력 · 앱 기본 키인 Shift · Ctrl 단독은 받지 않는다.
+    fn is_alt_character(&self) -> bool {
+        self.alt
+            && self.modifier_count() == 1
+            && matches!(self.key, HotkeyKey::Letter(_) | HotkeyKey::Digit(_))
+    }
+
+    /// 조합 검증 (BR-F-47): (Ctrl · Alt · Shift 중 2개 이상 + 문자 · 숫자 · F1 ~ F24) 또는 (Alt + 문자 · 숫자),
+    /// Win 키 없음.
     pub fn validate(&self) -> Result<(), ComboError> {
         if self.win {
             Err(ComboError::WinKey)
         } else if !self.key.is_valid() {
             Err(ComboError::InvalidKey)
-        } else if self.modifier_count() < 2 {
+        } else if self.modifier_count() < 2 && !self.is_alt_character() {
             Err(ComboError::TooFewModifiers)
         } else {
             Ok(())
@@ -1463,7 +1472,8 @@ mod tests {
                     win: mask & 8 != 0,
                     key,
                 };
-                let allowed = !c.win && c.modifier_count() >= 2;
+                let alt_character = c.alt && !matches!(key, HotkeyKey::Function(_));
+                let allowed = !c.win && (c.modifier_count() >= 2 || alt_character);
                 assert_eq!(c.validate().is_ok(), allowed, "{c}");
                 assert_eq!(
                     c.to_string().parse::<HotkeyCombo>().ok(),

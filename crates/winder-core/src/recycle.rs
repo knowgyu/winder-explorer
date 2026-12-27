@@ -266,7 +266,7 @@ mod tests {
             results,
         };
         let all = report(vec![ItemRestore::Restored; 3]);
-        assert_eq!(all.message(), "3개 항목을 복원했습니다");
+        assert_eq!(all.message(), "3개 항목을 복원했어요");
         assert_eq!(all.remaining(), None);
         let none = report(vec![ItemRestore::NotFound; 3]);
         assert_eq!(none.message(), RESTORE_NOT_FOUND_MESSAGE);
@@ -276,7 +276,7 @@ mod tests {
             ItemRestore::Failed("x".to_owned()),
             ItemRestore::NotFound,
         ]);
-        assert_eq!(partial.message(), "3개 중 1개 복원");
+        assert_eq!(partial.message(), "3개 중 1개를 복원했어요");
         let remaining = partial.remaining().unwrap();
         assert_eq!(remaining.items, vec![item("b", None)]);
         let short = report(vec![ItemRestore::Restored]);

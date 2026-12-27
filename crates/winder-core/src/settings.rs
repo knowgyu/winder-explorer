@@ -14,7 +14,9 @@ use crate::session::WindowPlacement;
 use crate::strings::{StrKey, text, text_with};
 use crate::theme::ThemeMode;
 use crate::toml_lite::{Doc, Table, Value, Writer};
-use crate::view::{ICON_EXTRA_LARGE, ICON_LARGE, ICON_MEDIUM, ICON_SMALL, ViewMode};
+use crate::view::{
+    ICON_EXTRA_LARGE, ICON_LARGE, ICON_MEDIUM, ICON_SMALL, SortKey, SortSpec, ViewMode,
+};
 
 /// 설정 파일 이름 (`%APPDATA%\Winder\` 아래).
 pub const SETTINGS_FILE: &str = "settings.toml";
@@ -109,6 +111,8 @@ pub struct LastLayout {
     pub views: Vec<ViewMode>,
     /// 창 자리 (BR-G-16). 1.0.2 까지의 파일에는 없음 = 기본 자리.
     pub window: Option<WindowPlacement>,
+    /// 마지막으로 고른 정렬. 창을 닫을 때가 아니라 고른 즉시 바뀐다 (먼저 연 창이 나중에 닫혀도 되돌아가지 않게).
+    pub sort: SortSpec,
 }
 
 impl Default for LastLayout {
@@ -117,6 +121,7 @@ impl Default for LastLayout {
             layout: LayoutModel::default(),
             views: vec![ViewMode::Details],
             window: None,
+            sort: SortSpec::default(),
         }
     }
 }
@@ -744,6 +749,8 @@ impl Settings {
             )
             .value("maximized", &Value::Bool(p.maximized));
         }
+        w.value("sort", &Value::Str(self.last.sort.key.0.clone()))
+            .value("sort_descending", &Value::Bool(self.last.sort.descending));
         w.table("general")
             .value(
                 "remember_layout",
@@ -881,6 +888,17 @@ impl Settings {
                 maximized: maximized.unwrap_or(false),
                 ..window
             });
+        }
+        if let Some(key) = r.optional("last", "sort", |v| {
+            v.as_str()
+                .filter(|name| name.starts_with("System."))
+                .map(SortKey::new)
+        }) {
+            let descending = r.optional("last", "sort_descending", Value::as_bool);
+            s.last.sort = SortSpec {
+                key,
+                descending: descending.unwrap_or(false),
+            };
         }
         if let Some(on) = r.optional("general", "remember_layout", Value::as_bool) {
             s.general.remember_layout = on;

@@ -147,7 +147,7 @@ fn the_required_stages_are_the_four_of_br_f_05() {
     assert!(!StartupStage::LogInit.is_required());
 }
 
-/// BR-F-05: 안내 "Winder 를 시작하지 못했습니다: [단계 이름] ([오류 요약])" + 로그 파일 경로 (로그가 없으면
+/// BR-F-05: 안내 "Winder를 시작하지 못했어요: [단계 이름] ([오류 요약])" + 로그 파일 경로 (로그가 없으면
 /// 경로 줄 없음, BR-F-03).
 #[test]
 fn the_startup_failure_message_names_the_stage_and_the_log() {

@@ -7,7 +7,7 @@
 use std::ops::Range;
 
 /// 행 높이 (DIP).
-pub const ROW_HEIGHT_DIP: i32 = 24;
+pub const ROW_HEIGHT_DIP: i32 = 28;
 /// 아이콘 크기 (DIP).
 pub const ICON_SIZE_DIP: i32 = 16;
 /// 마우스 휠 한 칸 (WHEEL_DELTA).
