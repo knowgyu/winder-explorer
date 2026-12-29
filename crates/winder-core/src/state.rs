@@ -1177,8 +1177,8 @@ pub enum Command {
 /// 이름 검색 결과 화면의 변화.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResultsChange {
-    /// 비우고 이 폴더 아래에서 찾기 시작.
-    Clear(Location),
+    /// 비우고 이 검색을 처음부터 시작.
+    Clear(SearchSpec),
     /// 찾은 항목 더하기.
     Add(Vec<ItemId>),
     /// 찾기 끝 · 중지. `sort` = pane 의 기준으로 정렬 (상한에 걸리면 가까운 폴더부터 찾은 순서를 둔다).
@@ -1443,10 +1443,14 @@ pub fn reduce(state: &mut WindowState, command: Command) -> Vec<Effect> {
             update_view(state, pane, &mut fx, |view| view.group = group);
         }
         Command::ViewReadBack(pane, view) => {
-            if let Some(p) = state.pane_mut(pane) {
-                p.view = view;
+            let picked = state.pane_mut(pane).is_some_and(|p| {
+                let before = mem::replace(&mut p.view, view);
+                before.sort != p.view.sort
+            });
+            // 크기 · 그룹만 바뀐 되읽기에 딸려 온 정렬은 지금 고른 것이 아니다 (이슈 #17).
+            if picked {
+                remember_sort(state, pane, &mut fx);
             }
-            remember_sort(state, pane, &mut fx);
         }
         Command::ToggleDisplayOption(option) => {
             let value = !state.display.get(option);
@@ -1454,14 +1458,26 @@ pub fn reduce(state: &mut WindowState, command: Command) -> Vec<Effect> {
         }
         Command::DisplayOptionsChanged(display) => {
             if state.display != display {
+                let hidden_changed = state.display.show_hidden != display.show_hidden;
                 state.display = display;
-                fx.extend(
-                    state
-                        .panes
-                        .iter()
-                        .filter(|p| p.residency == Residency::Live)
-                        .map(|p| Effect::RefreshView(p.id)),
-                );
+                for index in 0..state.panes.len() {
+                    let p = &state.panes[index];
+                    if p.residency != Residency::Live {
+                        continue;
+                    }
+                    let pane = p.id;
+                    let names = p.search.shown().filter(|s| s.source == SearchSource::Names);
+                    match names {
+                        // 이름 검색은 숨긴 폴더 안을 읽지 않았으므로 다시 그려서는 빠진 항목이 나오지 않는다 (이슈 #16).
+                        Some(shown) if hidden_changed => {
+                            start_scan(state, index, shown.spec, &mut fx);
+                        }
+                        _ => fx.push(Effect::RefreshView(pane)),
+                    }
+                }
+                if hidden_changed {
+                    expire_hidden_scans(state);
+                }
                 if let Some(p) = state.active_pane() {
                     fx.push(Effect::SyncTree(p.tree_target()));
                 }
@@ -2170,14 +2186,18 @@ fn scan_names(state: &mut WindowState, index: usize, fx: &mut Vec<Effect>) {
         }
         return;
     };
+    start_scan(state, index, spec, fx);
+}
+
+/// 결과를 비우고 처음부터 찾는다. 하던 찾기의 늦은 묶음은 작업 세대가 달라 버려진다.
+fn start_scan(state: &mut WindowState, index: usize, spec: SearchSpec, fx: &mut Vec<Effect>) {
+    let p = &mut state.panes[index];
+    let pane = p.id;
     p.scan = Some(NameScan {
         found: 0,
         phase: ScanPhase::Running,
     });
-    fx.push(Effect::Results(
-        pane,
-        ResultsChange::Clear(spec.scope.clone()),
-    ));
+    fx.push(Effect::Results(pane, ResultsChange::Clear(spec.clone())));
     submit(state, TaskKey::Scan(pane), TaskKind::ScanNames(spec), fx);
 }
 
@@ -2188,6 +2208,14 @@ fn interrupt_scan(state: &mut WindowState, index: usize, fx: &mut Vec<Effect>) {
         scan.phase = ScanPhase::Interrupted;
         let pane = p.id;
         cancel(state, TaskKey::Scan(pane), fx);
+    }
+}
+
+/// 숨은 탭의 이름 검색 결과를 낡은 것으로 표시한다 (돌아오면 [`resume_scan`] 이 다시 찾음).
+fn expire_hidden_scans(state: &mut WindowState) {
+    let hidden = state.tabs.slots.iter_mut().flatten();
+    for scan in hidden.flat_map(|tab| tab.panes.iter_mut().filter_map(|p| p.scan.as_mut())) {
+        scan.phase = ScanPhase::Interrupted;
     }
 }
 
@@ -2653,7 +2681,7 @@ fn update_view(
 fn remember_sort(state: &mut WindowState, pane: PaneId, fx: &mut Vec<Effect>) {
     let Some(sort) = state
         .pane(pane)
-        .filter(|p| !p.search.is_showing())
+        .filter(|p| p.search.shown().is_none())
         .map(|p| p.view.sort.clone())
     else {
         return;

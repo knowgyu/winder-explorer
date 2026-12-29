@@ -35,14 +35,15 @@
 //!   (큰 선택도 UI 스레드 메시지 1개당 기한 안, `app/preview_ui.rs`)
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use winder_core::error::AppResult;
 use winder_core::filter::{FilterSet, name_matches};
+use winder_core::search::{ResultList, SearchSpec};
 use winder_core::state::ResultsChange;
 use winder_core::strings::{StrKey, text};
 use winder_core::task::{Item, ItemId, ItemKind, Location, PaneId};
@@ -52,6 +53,7 @@ use winder_shell::log_debug;
 use winder_shell::pidl::Pidl;
 #[cfg(debug_assertions)]
 use winder_shell::probe::PanicSite;
+use winder_shell::task::CancelToken;
 use windows::Win32::Foundation::{
     E_NOINTERFACE, E_NOTIMPL, E_POINTER, HWND, LPARAM, PROPERTYKEY, S_FALSE, S_OK, WPARAM,
 };
@@ -431,22 +433,40 @@ struct ViewLink {
     /// 다 찾은 이름 검색 결과의 정렬을 맞출 차례 (`Some(false)` = 찾은 순서로 둠).
     sort_due: Cell<Option<bool>>,
     /// 이름 검색 결과 화면의 항목.
-    listed: RefCell<Listed>,
+    listed: RefCell<Option<Listed>>,
 }
 
-/// 이름 검색 결과 화면의 항목과 그 범위의 변경 알림. 경로는 소문자.
-#[derive(Default)]
+/// 다음 검색 번호 ([`Listed::id`]).
+static NEXT_RESULTS: AtomicU64 = AtomicU64::new(1);
+
+/// 이름 검색 결과 화면의 항목과 그 범위의 변경 알림.
 struct Listed {
-    items: HashMap<String, ItemId>,
-    /// 지워져서 뺀 항목. 같은 이름으로 다시 생기면 되돌린다.
-    dropped: HashSet<String>,
+    list: ResultList,
+    /// 이 검색의 번호 (늦게 온 확인 결과가 다른 검색에 섞이지 않게).
+    id: u64,
+    spec: SearchSpec,
+    /// 새로 찾거나 화면을 떠나면 하던 확인을 그만둔다.
+    cancel: CancelToken,
     watch: Option<ResultsWatch>,
 }
 
+impl Drop for Listed {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+/// 결과 화면에 새로 생긴 경로 확인 1번 (작업 스레드에서 `scan::check_names`).
+pub(crate) struct ResultsCheck {
+    pub(crate) id: u64,
+    pub(crate) spec: SearchSpec,
+    pub(crate) made: Vec<String>,
+    pub(crate) cancel: CancelToken,
+}
+
 /// 결과 항목을 찾는 이름 (파일을 열지 않고 PIDL 의 글자만 읽음).
-fn listed_key(id: &ItemId) -> Option<String> {
-    let path = Pidl::from_item_id(id).ok()?.file_system_path()?;
-    Some(path.to_lowercase())
+fn listed_path(id: &ItemId) -> Option<String> {
+    Pidl::from_item_id(id).ok()?.file_system_path()
 }
 
 /// 비운 때부터 다시 채운 열거가 끝날 때까지.
@@ -1168,7 +1188,7 @@ impl ExplorerHost {
                 scroll: RefCell::new(None),
                 refill: RefCell::new(None),
                 sort_due: Cell::new(None),
-                listed: RefCell::new(Listed::default()),
+                listed: RefCell::new(None),
             });
             register_link(pane, serial, &link);
             let events = ComObject::new(BrowserEvents {
@@ -1672,87 +1692,112 @@ impl ExplorerHost {
             let _ = unsafe { view.SetText(FVST_EMPTYTEXT, &HSTRING::from(text(key))) };
         };
         match change {
-            ResultsChange::Clear(scope) => {
+            ResultsChange::Clear(spec) => {
                 // SAFETY: 살아 있는 결과 폴더의 항목을 목록에서만 뺀다 (파일은 그대로).
                 let _ = unsafe { results.RemoveAll() };
                 note(StrKey::ResultsSearching);
-                let watch = scope.item_id().and_then(|folder| {
+                let watch = spec.scope.item_id().and_then(|folder| {
                     ResultsWatch::register(hwnd, folder)
                         .inspect_err(|error| log_debug!("{error}"))
                         .ok()
                 });
-                *self.link.listed.borrow_mut() = Listed {
+                *self.link.listed.borrow_mut() = Some(Listed {
+                    list: ResultList::searching(),
+                    id: NEXT_RESULTS.fetch_add(1, Ordering::Relaxed),
+                    spec: spec.clone(),
+                    cancel: CancelToken::new(),
                     watch,
-                    ..Listed::default()
-                };
+                });
                 self.link.sort_due.set(None);
             }
-            ResultsChange::Add(items) => {
-                for pidl in items.iter().filter_map(|id| Pidl::from_item_id(id).ok()) {
-                    // SAFETY: 소유한 올바른 절대 PIDL (호출 동안 유효), 결과 PIDL 은 받지 않음.
-                    let _ = unsafe { results.AddIDList(pidl.as_ptr(), None) };
-                }
-                let keyed = items
-                    .iter()
-                    .filter_map(|id| Some((listed_key(id)?, id.clone())));
-                self.link.listed.borrow_mut().items.extend(keyed);
-            }
+            ResultsChange::Add(items) => self.add_results(&results, items),
             ResultsChange::Done { sort } => {
                 note(StrKey::ResultsEmpty);
                 self.link.sort_due.set(Some(*sort));
+                if let Some(listed) = self.link.listed.borrow_mut().as_mut() {
+                    listed.list.finished();
+                }
             }
         }
     }
 
-    /// 이름 검색 결과에 있는 항목이 지워지거나 이름이 바뀌면 목록도 고친다. 반환 = 목록이 바뀜.
-    pub(crate) fn update_results(&self, change: &ItemChange) -> bool {
-        let gone_key = change.gone.as_ref().and_then(listed_key);
-        let made_key = change.made.as_ref().and_then(listed_key);
-        let mut removed = Vec::new();
-        let add = {
-            let mut listed = self.link.listed.borrow_mut();
-            if listed.watch.is_none() {
-                return false;
-            }
-            let was_listed = gone_key
-                .as_ref()
-                .is_some_and(|key| listed.items.contains_key(key));
-            if let Some(key) = &gone_key {
-                let inside = format!("{key}\\");
-                let keys: Vec<String> = listed
-                    .items
-                    .keys()
-                    .filter(|k| *k == key || k.starts_with(&inside))
-                    .cloned()
-                    .collect();
-                for key in keys {
-                    removed.extend(listed.items.remove(&key));
-                    listed.dropped.insert(key);
-                }
-            }
-            made_key.zip(change.made.clone()).filter(|(key, id)| {
-                let back = listed.dropped.remove(key);
-                (was_listed || back) && listed.items.insert(key.clone(), id.clone()).is_none()
-            })
+    /// 찾은 항목을 목록과 화면에 더한다.
+    fn add_results(&self, results: &IResultsFolder, items: &[ItemId]) {
+        let found = items
+            .iter()
+            .filter_map(|id| Some((listed_path(id)?, id.clone())))
+            .collect();
+        let add = match self.link.listed.borrow_mut().as_mut() {
+            Some(listed) => listed.list.arrived(found),
+            None => return,
         };
-        if removed.is_empty() && add.is_none() {
-            return false;
+        for pidl in add.iter().filter_map(|id| Pidl::from_item_id(id).ok()) {
+            // SAFETY: 소유한 올바른 절대 PIDL (호출 동안 유효), 결과 PIDL 은 받지 않음.
+            let _ = unsafe { results.AddIDList(pidl.as_ptr(), None) };
         }
+    }
+
+    /// 지금 보기가 이름 검색 결과면 그 폴더.
+    fn results_folder(&self) -> Option<IResultsFolder> {
         // SAFETY: 살아 있는 보기의 지금 폴더 보기와 그 폴더.
-        let Ok(results) = (unsafe {
+        unsafe {
             self.browser
                 .GetCurrentView::<IFolderView2>()
                 .and_then(|view| view.GetFolder::<IResultsFolder>())
-        }) else {
+                .ok()
+        }
+    }
+
+    /// 검색 범위의 항목이 없어지거나 이름이 바뀌면 목록에서 뺀다. 생긴 항목은 [`Self::next_check`] 로 확인한 뒤 더한다.
+    /// 반환 = 목록이 바뀜.
+    pub(crate) fn update_results(&self, change: &ItemChange) -> bool {
+        let gone = change.gone.as_ref().and_then(listed_path);
+        let made = change.made.as_ref().and_then(listed_path);
+        let removed = match self.link.listed.borrow_mut().as_mut() {
+            Some(listed) if listed.watch.is_some() => {
+                listed.list.changed(gone.as_deref(), made.as_deref())
+            }
+            _ => return false,
+        };
+        if removed.is_empty() {
+            return false;
+        }
+        let Some(results) = self.results_folder() else {
             return false;
         };
         for pidl in removed.iter().filter_map(|id| Pidl::from_item_id(id).ok()) {
             // SAFETY: 더할 때와 같은 절대 PIDL (알림의 PIDL 은 셸이 거절, 실측). 목록에서만 빠진다.
             let _ = unsafe { results.RemoveIDList(pidl.as_ptr()) };
         }
-        if let Some(pidl) = add.and_then(|(_, id)| Pidl::from_item_id(&id).ok()) {
-            // SAFETY: 소유한 올바른 절대 PIDL (호출 동안 유효), 결과 PIDL 은 받지 않음.
-            let _ = unsafe { results.AddIDList(pidl.as_ptr(), None) };
+        true
+    }
+
+    /// 새로 생긴 경로의 확인을 시작할 차례면 그 내용 (한 번에 1개).
+    pub(crate) fn next_check(&self) -> Option<ResultsCheck> {
+        let mut listed = self.link.listed.borrow_mut();
+        let listed = listed.as_mut()?;
+        Some(ResultsCheck {
+            made: listed.list.next_check()?,
+            id: listed.id,
+            spec: listed.spec.clone(),
+            cancel: listed.cancel.clone(),
+        })
+    }
+
+    /// 확인 결과 도착 (`last` = 확인 끝). 반환 = 이 보기의 검색 것임.
+    pub(crate) fn checked(&self, id: u64, items: &[ItemId], last: bool) -> bool {
+        match self.link.listed.borrow_mut().as_mut() {
+            Some(listed) if listed.id == id => {
+                if last {
+                    listed.list.finished();
+                }
+            }
+            _ => return false,
+        }
+        if !items.is_empty()
+            && let Some(results) = self.results_folder()
+        {
+            self.add_results(&results, items);
         }
         true
     }

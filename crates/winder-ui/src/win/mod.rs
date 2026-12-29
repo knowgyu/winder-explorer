@@ -112,6 +112,15 @@ pub(crate) enum UiEvent {
         /// 새 탭으로 (거짓 = 이동에 실패한 경로의 기록 정리만).
         new_tab: bool,
     },
+    /// 이름 검색 결과 화면에 새로 생긴 항목의 확인 결과.
+    ResultsChecked {
+        /// 검색 번호.
+        id: u64,
+        /// 검색에 맞는 항목.
+        items: Vec<ItemId>,
+        /// 확인 끝.
+        last: bool,
+    },
     /// 폴더 트리 노드가 늘었음 (`OnAfterExpand` · `OnItemAdded`, 따라가기 계속, U2 BR-N-42).
     TreeExpanded,
     /// U3 파일 조작 화면 사건 (트랙 C1 `app/ops.rs` 가 정의 · 처리, 계획 Step O12 연결).

@@ -105,7 +105,7 @@
 
 | ID | 규칙 |
 | --- | --- |
-| BR-F-80 | 트리 → 보기: 트리 선택 변경 (`OnSelectionChanged`) 은 클릭 · 키 입력 (`OnItemClick` · `OnKeyboardInput`) 뒤 2초 안의 것만 보기 이동으로 연결. 트리가 시작 직후 스스로 루트를 고르는 선택은 무시 (S4 에서 시작 폴더를 내 PC 로 덮어쓴 원인). 같은 폴더면 이동 생략 |
+| BR-F-80 | 트리 → 보기: 트리 선택 변경 (`OnSelectionChanged`) 은 클릭 · 키 입력 (`OnItemClick` · `OnKeyboardInput`) 뒤 2초 안의 것만 보기 이동으로 연결. 트리가 시작 직후 스스로 루트를 고르는 선택은 무시 (S4 에서 시작 폴더를 내 PC 로 덮어쓴 원인). 트리 루트를 다시 구성하는 동안 (BR-N-41) 트리가 스스로 보낸 `OnItemClick` 도 입력으로 치지 않음 (이슈 #16). 같은 폴더면 이동 생략 |
 | BR-F-81 | 보기 → 트리: `SetItemState(NSTCIS_SELECTED)` 로 동기화 (선택 이벤트가 생기지 않아 되돌이 이동 없음, S3 실측) |
 
 - 시험 자동화 (Build and Test): 게시한 마우스 메시지로는 트리 선택이 바뀌지 않음 → 클릭 시험은 UI Automation 또는 실제 입력. 키 시험은 포커스 창 게시 + `SetKeyboardState` 방식 사용 가능 (spike-report.md 3.5)

@@ -163,7 +163,14 @@ fn reinstate(inner: &Inner, pane: PaneId, kept: Kept) {
         host.set_shown(true);
         watch_scroll(inner);
     }
+    // 이름 검색을 다시 하는 중이면 곧 비우고 채우므로 이전 항목을 다시 읽지 않는다.
+    let searching = inner
+        .state
+        .borrow()
+        .pane(pane)
+        .is_some_and(winder_core::state::PaneModel::is_scanning);
     if kept.stale
+        && !searching
         && let Err(error) = host.refresh()
     {
         log_debug!("돌아온 탭 새로 고침 실패: {error}");

@@ -12,12 +12,12 @@ use std::time::Duration;
 
 use winder_core::error::{AppError, AppResult, ErrorKind};
 use winder_core::fileop::FolderCaps;
-use winder_core::search::{SearchSource, SearchSpec};
-use winder_core::task::{Location, TaskOutcome};
+use winder_core::search::{ResultList, SearchSource, SearchSpec};
+use winder_core::task::{ItemId, Location, TaskOutcome};
 use winder_shell::boundary::shell_error;
 use winder_shell::com::ComApartment;
 use winder_shell::pidl::{Pidl, is_well_formed};
-use winder_shell::scan::scan_names;
+use winder_shell::scan::{check_names, scan_names};
 use winder_shell::search::{
     PreparedSearch, SearchSystem, parse_query, prepare_search, prepare_search_with,
     release_thread_parser,
@@ -25,7 +25,9 @@ use winder_shell::search::{
 use winder_shell::shell_tasks::{ResolvedPath, folder_caps, resolve_path};
 use winder_shell::task::{CancelToken, TaskContext};
 use windows::Win32::Foundation::CO_E_SERVER_EXEC_FAILURE;
+use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, SetFileAttributesW};
 use windows::Win32::System::Search::ISearchManager;
+use windows::core::HSTRING;
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
@@ -289,4 +291,235 @@ fn a_name_search_lists_folders_without_opening_files() {
     };
     let result = with_ctx(&cancelled, |ctx| scan_names(&spec, false, ctx));
     assert!(result.unwrap_err().is_cancelled());
+}
+
+/// 이름 검색 결과 화면 대신: 변화 알림을 넣으면 화면처럼 빼고 · 확인하고 · 더한다.
+struct Results<'a> {
+    fixture: &'a Fixture,
+    spec: SearchSpec,
+    hidden: bool,
+    list: ResultList,
+    shown: Vec<ItemId>,
+}
+
+impl<'a> Results<'a> {
+    fn search(fixture: &'a Fixture, query: &str, hidden: bool) -> Self {
+        let mut results = Self {
+            fixture,
+            spec: SearchSpec {
+                query: query.to_owned(),
+                scope: fixture.location(),
+            },
+            hidden,
+            list: ResultList::searching(),
+            shown: Vec::new(),
+        };
+        let found = results.scan();
+        results.arrive(&found);
+        results.list.finished();
+        results
+    }
+
+    /// F5: 처음부터 찾은 항목.
+    fn scan(&self) -> Vec<ItemId> {
+        let batches = RefCell::new(Vec::new());
+        let emit = |outcome: TaskOutcome| {
+            if let TaskOutcome::Found { items, .. } = outcome {
+                batches.borrow_mut().extend(items);
+            }
+        };
+        let cancel = CancelToken::new();
+        let ctx = TaskContext::new(&cancel, &emit);
+        scan_names(&self.spec, self.hidden, &ctx).unwrap();
+        batches.into_inner()
+    }
+
+    fn arrive(&mut self, items: &[ItemId]) {
+        let found = items
+            .iter()
+            .map(|id| (full_path(id), id.clone()))
+            .collect::<Vec<_>>();
+        self.shown.extend(self.list.arrived(found));
+    }
+
+    /// 알림 1건 (경로 = 범위 아래 상대 경로).
+    fn notify(&mut self, gone: Option<&str>, made: Option<&str>) {
+        let full =
+            |name: &str| format!("{}\\{name}", full_path(self.spec.scope.item_id().unwrap()));
+        let (gone, made) = (gone.map(full), made.map(full));
+        for id in self.list.changed(gone.as_deref(), made.as_deref()) {
+            let at = self.shown.iter().position(|shown| *shown == id);
+            self.shown.remove(at.expect("화면에 더한 식별자로 뺀다"));
+        }
+    }
+
+    /// 확인 1번을 읽기만 한다 (결과는 아직 도착 전).
+    fn check(&mut self) -> Option<Vec<ItemId>> {
+        let made = self.list.next_check()?;
+        let mut found = Vec::new();
+        let cancel = CancelToken::new();
+        check_names(&self.spec, self.hidden, &made, &cancel, |items| {
+            found.extend(items);
+        })
+        .unwrap();
+        Some(found)
+    }
+
+    fn settle(&mut self) {
+        while let Some(found) = self.check() {
+            self.arrive(&found);
+            self.list.finished();
+        }
+    }
+
+    fn rename(&mut self, from: &str, to: &str) {
+        std::fs::rename(self.fixture.0.join(from), self.fixture.0.join(to)).unwrap();
+        self.notify(Some(from), Some(to));
+        self.settle();
+    }
+
+    /// 화면 = 기대한 항목 = F5.
+    fn assert_shows(&self, expected: &[&str]) {
+        let root = full_path(self.spec.scope.item_id().unwrap());
+        let names = |items: &[ItemId]| {
+            let mut names: Vec<String> = items
+                .iter()
+                .map(|id| full_path(id)[root.len() + 1..].to_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(&self.shown), expected, "화면");
+        assert_eq!(names(&self.scan()), expected, "F5");
+    }
+}
+
+fn full_path(id: &ItemId) -> String {
+    Pidl::from_item_id(id).unwrap().file_system_path().unwrap()
+}
+
+/// 이슈 #15: 이름 검색 결과를 보는 동안 이름 변경 · 삭제 · 실행 취소를 반영한 목록은 F5 로 다시 찾은 것과 같다.
+#[test]
+fn renames_deletes_and_undo_leave_the_same_results_as_searching_again() {
+    let _apartment = ComApartment::sta().unwrap();
+    let fixture = Fixture::new();
+    let outside = Fixture::new();
+    let dir = &fixture.0;
+    std::fs::create_dir_all(dir.join(r"a\deep")).unwrap();
+    for file in [r"a\report.txt", r"a\deep\Report 2.txt", r"a\note.txt"] {
+        std::fs::write(dir.join(file), "x").unwrap();
+    }
+    let mut results = Results::search(&fixture, "report", false);
+    results.assert_shows(&[r"a\deep\Report 2.txt", r"a\report.txt"]);
+
+    // 상위 폴더: 맞는 자손이 새 경로로 한 번만. 같은 알림이 한 번 더 와도 같다.
+    results.rename("a", "b");
+    results.assert_shows(&[r"b\deep\Report 2.txt", r"b\report.txt"]);
+    results.notify(Some("a"), Some("b"));
+    results.settle();
+    results.assert_shows(&[r"b\deep\Report 2.txt", r"b\report.txt"]);
+
+    // 파일: 맞지 않게 됨, 다시 맞게 됨, 맞는 다른 이름, 대소문자만.
+    results.rename(r"b\report.txt", r"b\other.txt");
+    results.assert_shows(&[r"b\deep\Report 2.txt"]);
+    results.rename(r"b\other.txt", r"b\report.txt");
+    results.rename(r"b\report.txt", r"b\report2.txt");
+    results.rename(r"b\report2.txt", r"b\REPORT2.txt");
+    results.assert_shows(&[r"b\REPORT2.txt", r"b\deep\Report 2.txt"]);
+
+    // 폴더 자신이 맞게 됨 · 맞지 않게 됨.
+    results.rename("b", "reports");
+    let all = [
+        "reports",
+        r"reports\REPORT2.txt",
+        r"reports\deep\Report 2.txt",
+    ];
+    results.assert_shows(&all);
+
+    // 삭제 → 실행 취소: 폴더 알림만 와도 안의 항목까지 돌아온다.
+    let bin = outside.0.join("bin");
+    std::fs::rename(dir.join("reports"), &bin).unwrap();
+    results.notify(Some("reports"), None);
+    results.settle();
+    results.assert_shows(&[]);
+    std::fs::rename(&bin, dir.join("reports")).unwrap();
+    results.notify(None, Some("reports"));
+    results.settle();
+    results.assert_shows(&all);
+
+    // 지운 뒤 같은 이름의 빈 폴더: 이전 항목은 돌아오지 않는다.
+    std::fs::remove_dir_all(dir.join("reports")).unwrap();
+    results.notify(Some("reports"), None);
+    std::fs::create_dir(dir.join("reports")).unwrap();
+    results.notify(None, Some("reports"));
+    results.settle();
+    results.assert_shows(&["reports"]);
+}
+
+/// 이슈 #15: 확인하는 동안 또 바뀌어도 늦게 온 결과가 없어진 항목을 되살리지 않는다. 범위 밖 경로는 더하지 않는다.
+#[test]
+fn a_change_during_the_check_wins_over_its_late_answer() {
+    let _apartment = ComApartment::sta().unwrap();
+    let fixture = Fixture::new();
+    let outside = Fixture::new();
+    std::fs::create_dir(fixture.0.join("a")).unwrap();
+    std::fs::write(fixture.0.join(r"a\report.txt"), "x").unwrap();
+    let mut results = Results::search(&fixture, "report", false);
+    std::fs::rename(fixture.0.join("a"), fixture.0.join("b")).unwrap();
+    results.notify(Some("a"), Some("b"));
+    let late = results.check().unwrap();
+    assert_eq!(late.len(), 1);
+    std::fs::rename(fixture.0.join("b"), fixture.0.join("c")).unwrap();
+    results.notify(Some("b"), Some("c"));
+    assert_eq!(results.check(), None, "확인은 한 번에 1개");
+    results.arrive(&late);
+    results.list.finished();
+    results.settle();
+    results.assert_shows(&[r"c\report.txt"]);
+
+    std::fs::write(outside.0.join("report.txt"), "x").unwrap();
+    let made = outside.0.join("report.txt").display().to_string();
+    assert!(results.list.changed(None, Some(&made)).is_empty());
+    results.settle();
+    results.assert_shows(&[r"c\report.txt"]);
+}
+
+/// 이슈 #15 · #16: 숨긴 폴더로 바뀐 이름도 검색과 같은 표시 설정을 따른다.
+#[test]
+fn a_check_follows_the_hidden_items_option_like_the_search() {
+    let _apartment = ComApartment::sta().unwrap();
+    let fixture = Fixture::new();
+    std::fs::create_dir_all(fixture.0.join(r"a\deep")).unwrap();
+    std::fs::create_dir(fixture.0.join("hidden")).unwrap();
+    for file in [
+        r"a\deep\report.txt",
+        r"a\report hidden.txt",
+        r"hidden\report.txt",
+    ] {
+        std::fs::write(fixture.0.join(file), "x").unwrap();
+    }
+    for name in [r"a\report hidden.txt", "hidden"] {
+        let path = HSTRING::from(fixture.0.join(name).as_os_str());
+        // SAFETY: NUL 로 끝나는 시험 파일 경로.
+        unsafe { SetFileAttributesW(&path, FILE_ATTRIBUTE_HIDDEN) }.unwrap();
+    }
+    for (hidden, expected) in [
+        (false, &[r"b\deep\report.txt"][..]),
+        (
+            true,
+            &[
+                r"b\deep\report.txt",
+                r"b\report hidden.txt",
+                r"hidden\report.txt",
+            ][..],
+        ),
+    ] {
+        let mut results = Results::search(&fixture, "report", hidden);
+        results.rename("a", "b");
+        // 숨긴 폴더 안에서 온 알림.
+        results.notify(Some(r"hidden\report.txt"), Some(r"hidden\report.txt"));
+        results.settle();
+        results.assert_shows(expected);
+        std::fs::rename(fixture.0.join("b"), fixture.0.join("a")).unwrap();
+    }
 }

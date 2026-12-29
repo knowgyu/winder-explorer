@@ -43,6 +43,7 @@ use winder_shell::keepalive;
 use winder_shell::log::{self, LogLevel};
 use winder_shell::metrics;
 use winder_shell::pidl::Pidl;
+use winder_shell::scan::check_names;
 use winder_shell::shell_tasks::ShellTaskHandler;
 use winder_shell::system;
 use winder_shell::task::{TaskEvent, TaskEventSink, TaskHandler, TaskRunner, TaskRunnerConfig};
@@ -2061,6 +2062,9 @@ fn handle_event(inner: &Inner, event: UiEvent) {
                 tab_cache::on_event(inner, pane, serial, &event);
             }
         },
+        UiEvent::ResultsChecked { id, items, last } => {
+            on_results_checked(inner, id, &items, last);
+        }
         UiEvent::TreeSelection { user } => on_tree_selection(inner, user),
         UiEvent::JumpData(data) => {
             jump_ui::loaded(*data);
@@ -2408,6 +2412,7 @@ fn execute(inner: &Inner, effect: Effect, resizing: bool) {
         Effect::Results(pane, change) => {
             if let Some(browser) = inner.browser(pane) {
                 browser.change_results(inner.hwnd.get(), &change);
+                check_results(inner, &browser);
             }
             if matches!(change, ResultsChange::Done { .. }) {
                 arm_results_sort(inner);
@@ -4369,14 +4374,65 @@ fn on_device_change(inner: &Inner, wparam: WPARAM, lparam: LPARAM) {
     unsafe { SetTimer(Some(hwnd), TIMER_DEVICE_BATCH, DEVICE_CHANGE_BATCH_MS, None) };
 }
 
-/// 검색 범위 안의 항목 변경 알림 1건: 결과에 있는 항목이면 목록을 고친다.
+/// 이름 검색 결과를 보일 수 있는 보기 (숨은 탭 포함: 돌아왔을 때도 목록이 맞아야 한다).
+fn results_views(inner: &Inner) -> Vec<Rc<ExplorerHost>> {
+    let mut views = inner.browsers();
+    views.extend(tab_cache::hosts(inner));
+    views
+}
+
+/// 결과 화면에 새로 생긴 경로가 있으면 보조 스레드에서 검색 조건으로 확인한다.
+fn check_results(inner: &Inner, browser: &ExplorerHost) {
+    /// 확인이 어떻게 끝나도 (패닉 · 스레드 만들기 실패 포함) 끝을 알린다: 빠지면 다음 확인을 시작하지 못한다.
+    struct Finish(Sender, u64);
+    impl Drop for Finish {
+        fn drop(&mut self) {
+            self.0.send(UiEvent::ResultsChecked {
+                id: self.1,
+                items: Vec::new(),
+                last: true,
+            });
+        }
+    }
+    let Some(check) = browser.next_check() else {
+        return;
+    };
+    let finish = Finish(inner.sender.clone(), check.id);
+    spawn_helper("winder-results-check", move || {
+        let hidden = display::read_display_options().show_hidden;
+        let checked = check_names(&check.spec, hidden, &check.made, &check.cancel, |items| {
+            finish.0.send(UiEvent::ResultsChecked {
+                id: check.id,
+                items,
+                last: false,
+            });
+        });
+        if let Err(error) = checked {
+            log_debug!("검색 결과 변경 확인 실패: {error}");
+        }
+    });
+}
+
+fn on_results_checked(inner: &Inner, id: u64, items: &[ItemId], last: bool) {
+    let views = results_views(inner);
+    let Some(browser) = views.iter().find(|b| b.checked(id, items, last)) else {
+        return;
+    };
+    if last {
+        check_results(inner, browser);
+    }
+    refresh_status(inner);
+}
+
+/// 검색 범위 안의 항목 변경 알림 1건: 없어진 항목은 목록에서 빼고 생긴 항목은 확인해서 더한다.
 fn on_results_change(inner: &Inner, wparam: WPARAM, lparam: LPARAM) {
     let Some(change) = ResultsWatch::read(wparam, lparam) else {
         return;
     };
     let mut changed = false;
-    for browser in inner.browsers() {
+    for browser in results_views(inner) {
         changed |= browser.update_results(&change);
+        check_results(inner, &browser);
     }
     if changed {
         refresh_status(inner);

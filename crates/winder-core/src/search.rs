@@ -3,8 +3,10 @@
 //! 검색 결과 위치 만들기 (검색어 해석 · 색인 범위 확인) 는 `winder-shell` 작업 스레드 (LC-18), 결과 채우기는
 //! 기본 보기가 한다. 여기는 pane 의 검색 단계만 표현한다.
 
+use std::collections::{HashMap, HashSet};
+
 use crate::path::fold_case;
-use crate::task::Location;
+use crate::task::{ItemId, Location};
 
 /// 검색 1건 (기록 · 다시 실행 단위).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -121,6 +123,96 @@ pub enum ScanPhase {
 
 /// 이름 검색 결과 상한.
 pub const SCAN_LIMIT: usize = 10_000;
+
+/// 이름 검색 결과 화면의 항목과 그 뒤에 생긴 변화. 없어진 항목은 바로 빼고, 생긴 경로는 모아 두었다가 디스크에서
+/// 검색 조건으로 다시 확인한 것만 더한다 (폴더면 그 아래까지). 그래서 다시 찾은 결과와 같아진다. 경로는 대소문자를 보지
+/// 않는다.
+#[derive(Debug, Default)]
+pub struct ResultList {
+    items: HashMap<String, ItemId>,
+    /// 찾기 · 확인의 답을 기다리는 동안 없어진 경로: 그 전에 읽은 항목이 늦게 올 수 있어 거른다.
+    gone: HashSet<String>,
+    /// 다음에 확인할 경로.
+    made: Vec<String>,
+    waiting: bool,
+}
+
+impl ResultList {
+    /// 처음부터 찾기 시작한 빈 목록.
+    pub fn searching() -> Self {
+        Self {
+            waiting: true,
+            ..Self::default()
+        }
+    }
+
+    /// 찾거나 확인한 항목 (경로, 식별자) 도착. 반환 = 화면에 더할 것 (이미 있거나 그사이 없어진 것은 빠짐).
+    pub fn arrived(&mut self, found: Vec<(String, ItemId)>) -> Vec<ItemId> {
+        let mut add = Vec::new();
+        for (path, id) in found {
+            let key = fold_case(&path);
+            if self.items.len() >= SCAN_LIMIT
+                || self.items.contains_key(&key)
+                || within(&self.gone, &key)
+            {
+                continue;
+            }
+            self.items.insert(key, id.clone());
+            add.push(id);
+        }
+        add
+    }
+
+    /// 항목 변화 1건 (이름 변경 = 둘 다). 반환 = 화면에서 뺄 것 (`gone` 과 그 아래, 더할 때 준 식별자).
+    pub fn changed(&mut self, gone: Option<&str>, made: Option<&str>) -> Vec<ItemId> {
+        let mut removed = Vec::new();
+        if let Some(gone) = gone.map(fold_case) {
+            let inside = format!("{gone}\\");
+            self.items.retain(|key, id| {
+                let hit = *key == gone || key.starts_with(&inside);
+                if hit {
+                    removed.push(id.clone());
+                }
+                !hit
+            });
+            if self.waiting {
+                self.gone.insert(gone);
+            }
+        }
+        self.made.extend(made.map(str::to_owned));
+        removed
+    }
+
+    /// 하던 찾기 · 확인이 끝남.
+    pub fn finished(&mut self) {
+        self.waiting = false;
+    }
+
+    /// 확인을 시작할 경로 (다른 경로 아래의 것은 빠짐). 하던 것이 있거나 확인할 것이 없으면 `None`.
+    pub fn next_check(&mut self) -> Option<Vec<String>> {
+        if self.waiting || self.made.is_empty() {
+            return None;
+        }
+        self.waiting = true;
+        self.gone.clear();
+        let mut made: Vec<(String, String)> = std::mem::take(&mut self.made)
+            .into_iter()
+            .map(|path| (format!("{}\\", fold_case(&path)), path))
+            .collect();
+        made.sort();
+        made.dedup_by(|later, kept| later.0.starts_with(&kept.0));
+        Some(made.into_iter().map(|(_, path)| path).collect())
+    }
+}
+
+/// `key` 나 그 상위 경로가 `set` 에 있는지.
+fn within(set: &HashSet<String>, key: &str) -> bool {
+    !set.is_empty()
+        && (set.contains(key)
+            || key
+                .match_indices('\\')
+                .any(|(at, _)| set.contains(&key[..at])))
+}
 
 /// 화면에 보이는 검색 결과 (새 검색을 준비하는 동안 유지, 준비를 취소하면 다시 `Showing`).
 #[derive(Debug, Clone, PartialEq, Eq)]

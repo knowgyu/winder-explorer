@@ -166,6 +166,210 @@ fn overlapping_history_saves_keep_every_visit() {
             });
         }
     });
-    assert_eq!(load_jump(&paths).entries.len(), 40);
+    assert_eq!(load_jump(&paths).unwrap().entries.len(), 40);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn jump_file_paths(paths: &ConfigPaths) -> Vec<String> {
+    let text = fs::read_to_string(paths.jump_file()).unwrap();
+    let mut found: Vec<String> = winder_core::jump::JumpIndex::parse(&text)
+        .entries
+        .into_iter()
+        .map(|e| e.path)
+        .collect();
+    found.sort();
+    found
+}
+
+fn visited(folders: &[&str], at: u64) -> winder_core::jump::JumpIndex {
+    let mut index = winder_core::jump::JumpIndex::default();
+    for folder in folders {
+        index.record(folder, at);
+    }
+    index
+}
+
+/// 다른 프로그램이 읽기 공유 없이 연 것처럼 기록 파일을 붙잡는다.
+fn block_reads(paths: &ConfigPaths) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_DELETE: u32 = 4;
+    fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_DELETE)
+        .open(paths.jump_file())
+        .unwrap()
+}
+
+/// 이슈 #13: 기록 파일을 읽지 못한 저장은 실패로 끝나고 파일을 바꾸지 않는다. 읽을 수 있게 되면 모두 합쳐진다.
+#[test]
+fn an_unreadable_history_file_is_not_overwritten() {
+    use std::time::Duration;
+    use winder_shell::settings::save_jump;
+
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = temp_dir();
+    let paths = ConfigPaths::under(&dir);
+    // 파일이 없으면 새로 만든다.
+    save_jump(&paths, &visited(&["C:\\a", "C:\\gone"], 100), 100).unwrap();
+    let before = fs::read(paths.jump_file()).unwrap();
+    let mut mine = visited(&["C:\\b"], 200);
+    mine.remove("C:\\gone", 200);
+
+    // 붙잡은 핸들은 저장이 교체 직전 (임시 파일) 까지 가거나 끝나면 놓는다.
+    let held = block_reads(&paths);
+    let saved = std::thread::scope(|scope| {
+        let (paths, mine) = (&paths, &mine);
+        let saving = scope.spawn(move || save_jump(paths, mine, 200));
+        while !saving.is_finished() {
+            let replacing = fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().contains(".tmp-"));
+            if replacing {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        drop(held);
+        saving.join().unwrap()
+    });
+    assert_eq!(fs::read(paths.jump_file()).unwrap(), before);
+    assert!(saved.is_err());
+
+    save_jump(&paths, &mine, 201).unwrap();
+    assert_eq!(jump_file_paths(&paths), ["C:\\a", "C:\\b"]);
+    // 지우기 전에 읽어 둔 다른 창이 저장해도 지운 기록은 돌아오지 않는다.
+    save_jump(&paths, &visited(&["C:\\gone"], 100), 202).unwrap();
+    assert_eq!(jump_file_paths(&paths), ["C:\\a", "C:\\b"]);
+
+    // 글자로 읽을 수 없는 파일도 그대로 둔다.
+    let mut broken = fs::read(paths.jump_file()).unwrap();
+    broken.extend([0xFF, 0xFE, b'\n']);
+    fs::write(paths.jump_file(), &broken).unwrap();
+    let saved = save_jump(&paths, &visited(&["C:\\c"], 300), 300);
+    assert_eq!(fs::read(paths.jump_file()).unwrap(), broken);
+    assert!(saved.is_err());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// 이슈 #13: 잠깐 (대기 한도 안) 읽지 못한 것은 저장 1번 안에서 넘긴다.
+#[test]
+fn a_briefly_unreadable_history_file_is_merged() {
+    use std::time::Duration;
+    use winder_shell::settings::save_jump;
+
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = temp_dir();
+    let paths = ConfigPaths::under(&dir);
+    save_jump(&paths, &visited(&["C:\\a"], 100), 100).unwrap();
+    let held = block_reads(&paths);
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        save_jump(&paths, &visited(&["C:\\b"], 200), 200).unwrap();
+    });
+    assert_eq!(jump_file_paths(&paths), ["C:\\a", "C:\\b"]);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `jump.lock` 을 다른 창처럼 붙잡는다 (버리면 풀림).
+fn hold_history_lock(paths: &ConfigPaths) -> fs::File {
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(paths.jump_file().with_extension("lock"))
+        .unwrap();
+    file.try_lock().unwrap();
+    file
+}
+
+const CLOSE_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// 이슈 #14: 주기 저장이 잠금을 기다리는 중에 닫아도 마지막 방문이 남는다. 그사이 더 방문한 폴더도 같다.
+#[test]
+fn closing_during_a_periodic_save_keeps_the_last_visits() {
+    use std::time::Duration;
+    use winder_shell::settings::{JumpSaver, save_jump};
+
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for more in [false, true] {
+        let dir = temp_dir();
+        let paths = ConfigPaths::under(&dir);
+        save_jump(&paths, &visited(&["C:\\a"], 100), 100).unwrap();
+        let lock = hold_history_lock(&paths);
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(800));
+            drop(lock);
+        });
+        let mut saver = JumpSaver::default();
+        let mut index = visited(&["C:\\b"], 200);
+        saver.mark();
+        assert!(saver.save(&paths, &index, 200));
+        std::thread::sleep(Duration::from_millis(200));
+        let mut expected = vec!["C:\\a", "C:\\b"];
+        if more {
+            index.record("C:\\c", 201);
+            saver.mark();
+            expected.push("C:\\c");
+        }
+        saver.finish(&paths, &index, 201, CLOSE_LIMIT);
+        // 프로세스는 여기서 끝난다: 남은 보조 스레드를 기다리지 않고 읽는다.
+        assert_eq!(jump_file_paths(&paths), expected, "더 방문 = {more}");
+        assert!(!saver.is_dirty());
+        release.join().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// 이슈 #14 대조군: 주기 저장 없이 바로 닫음, 바뀐 것 없음, 잠금이 풀리지 않음 (정한 시간 안에 포기, 변경은 남음).
+#[test]
+fn closing_saves_directly_and_never_waits_past_the_limit() {
+    use std::time::{Duration, Instant};
+    use winder_shell::settings::{JumpSaver, save_jump};
+
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = temp_dir();
+    let paths = ConfigPaths::under(&dir);
+    save_jump(&paths, &visited(&["C:\\a"], 100), 100).unwrap();
+    let index = visited(&["C:\\b"], 200);
+    let mut saver = JumpSaver::default();
+    saver.mark();
+    saver.finish(&paths, &index, 200, CLOSE_LIMIT);
+    assert_eq!(jump_file_paths(&paths), ["C:\\a", "C:\\b"]);
+
+    let lock = hold_history_lock(&paths);
+    let started = Instant::now();
+    saver.finish(&paths, &index, 201, CLOSE_LIMIT);
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "바뀐 것 없음"
+    );
+
+    let before = fs::read(paths.jump_file()).unwrap();
+    for periodic in [false, true] {
+        let index = visited(&["C:\\c"], 300);
+        let mut saver = JumpSaver::default();
+        saver.mark();
+        if periodic {
+            assert!(saver.save(&paths, &index, 300));
+        }
+        let started = Instant::now();
+        saver.finish(&paths, &index, 300, CLOSE_LIMIT);
+        assert!(started.elapsed() < CLOSE_LIMIT + Duration::from_millis(500));
+        assert!(saver.is_dirty());
+        assert_eq!(fs::read(paths.jump_file()).unwrap(), before);
+    }
+    drop(lock);
     let _ = fs::remove_dir_all(&dir);
 }

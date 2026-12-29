@@ -250,6 +250,12 @@ impl SelectionGate {
         self.last_input = Some(now);
     }
 
+    /// 지금까지의 입력을 잊는다. 트리는 루트를 뺄 때도 `OnItemClick` 을 보내므로 (실측, 이슈 #16), 다시 구성한 뒤
+    /// 트리가 스스로 고르는 선택이 사용자 선택으로 보이지 않게 한다.
+    pub fn forget_input(&mut self) {
+        self.last_input = None;
+    }
+
     /// `now` 의 선택 변경이 사용자 선택인지 (입력 뒤 `window` 안).
     pub fn accepts(&self, now: Instant) -> bool {
         self.last_input

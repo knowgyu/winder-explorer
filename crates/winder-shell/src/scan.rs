@@ -4,18 +4,19 @@
 //! 읽어 이름을 맞춘다. 보안 프로그램은 파일을 열 때 검사하므로 어떤 파일도 열지 않는다 (이름은 목록에 이미
 //! 있음). 크기 · 날짜도 목록에 있는 값으로 항목을 만든다.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use winder_core::error::{AppError, AppResult};
+use winder_core::path::fold_case;
 use winder_core::search::{NameQuery, SCAN_LIMIT, SearchSpec};
 use winder_core::task::{ItemId, TaskOutcome};
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT,
-    FIND_FIRST_EX_LARGE_FETCH, FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW,
-    FindNextFileW, WIN32_FIND_DATAW,
+    FIND_FIRST_EX_FLAGS, FIND_FIRST_EX_LARGE_FETCH, FindClose, FindExInfoBasic,
+    FindExSearchNameMatch, FindFirstFileExW, FindNextFileW, WIN32_FIND_DATAW,
 };
 use windows::Win32::System::Com::{BIND_OPTS, CreateBindCtx, IBindCtx, STGM_CREATE};
 use windows::Win32::System::SystemServices::{IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK};
@@ -25,6 +26,7 @@ use windows::Win32::UI::Shell::{
 use windows::core::{HSTRING, implement};
 
 use crate::boundary::ShellResultExt;
+use crate::com::ComApartment;
 use crate::pidl::Pidl;
 use crate::task::{CancelToken, TaskContext};
 
@@ -89,11 +91,162 @@ pub fn scan_names(
     let root = Pidl::from_location(&spec.scope)?
         .file_system_path()
         .ok_or_else(|| AppError::unsupported("파일 시스템 폴더가 아님"))?;
+    let more = collect(
+        vec![root],
+        Vec::new(),
+        &query,
+        show_hidden,
+        ctx.cancel_token(),
+        |items| {
+            ctx.emit(TaskOutcome::Found {
+                items,
+                last: false,
+                more: false,
+            });
+        },
+    )?;
+    if ctx.is_cancelled() {
+        return Err(AppError::cancelled());
+    }
+    Ok(TaskOutcome::Found {
+        items: Vec::new(),
+        last: true,
+        more,
+    })
+}
+
+/// 결과 화면을 보는 동안 생긴 경로를 [`scan_names`] 와 같은 조건으로 확인한다: 있는지, 이름이 맞는지, 숨긴 폴더나 연결
+/// 폴더 안이 아닌지. 폴더면 그 아래도 찾는다. 맞는 항목을 `emit` 에 묶음으로 넘긴다.
+pub fn check_names(
+    spec: &SearchSpec,
+    show_hidden: bool,
+    made: &[String],
+    cancel: &CancelToken,
+    emit: impl FnMut(Vec<ItemId>),
+) -> AppResult<()> {
+    let _com = ComApartment::sta()?;
+    let query =
+        NameQuery::parse(&spec.query).ok_or_else(|| AppError::unsupported("이름 검색어가 아님"))?;
+    let root = Pidl::from_location(&spec.scope)?
+        .file_system_path()
+        .ok_or_else(|| AppError::unsupported("파일 시스템 폴더가 아님"))?;
+    let mut entries = HashMap::new();
+    let (mut roots, mut first) = (Vec::new(), Vec::new());
+    for path in made {
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
+        if below(path, &root).is_some() {
+            // 범위 자신이나 그 상위가 다시 생김.
+            roots = vec![root];
+            first.clear();
+            break;
+        }
+        let Some(rest) = below(&root, path) else {
+            continue;
+        };
+        let Some(found) = reach(&root, rest, show_hidden, &mut entries) else {
+            continue;
+        };
+        if is_open_folder(&found.data) {
+            roots.push(found.path.clone());
+        }
+        if query.matches(&file_name(&found.data)) {
+            first.push(found);
+        }
+    }
+    collect(roots, first, &query, show_hidden, cancel, emit).map(|_| ())
+}
+
+/// `path` 가 `folder` 와 같거나 그 아래면 나머지 경로 (대소문자 무시).
+fn below<'a>(folder: &str, path: &'a str) -> Option<&'a str> {
+    let folder = folder.trim_end_matches('\\');
+    let head = path.get(..folder.len())?;
+    let rest = &path[folder.len()..];
+    (fold_case(head) == fold_case(folder) && (rest.is_empty() || rest.starts_with('\\')))
+        .then(|| rest.trim_matches('\\'))
+}
+
+/// `root` 에서 `rest` 까지 한 단계씩 내려간다. 검색이 들어가지 않는 폴더를 지나거나 항목이 없으면 `None`.
+fn reach(
+    root: &str,
+    rest: &str,
+    show_hidden: bool,
+    entries: &mut HashMap<String, Option<WIN32_FIND_DATAW>>,
+) -> Option<Found> {
+    let mut found: Option<Found> = None;
+    for name in rest.split('\\') {
+        if found.as_ref().is_some_and(|f| !is_open_folder(&f.data)) {
+            return None;
+        }
+        let path = join(found.as_ref().map_or(root, |f| &f.path), name);
+        let data = (*entries
+            .entry(fold_case(&path))
+            .or_insert_with(|| read_entry(&path)))?;
+        if !show_hidden && has(&data, FILE_ATTRIBUTE_HIDDEN.0) {
+            return None;
+        }
+        // 짧은 이름 (8.3) · 다른 대소문자로 온 경로는 목록의 이름으로 고친다.
+        let parent = found.as_ref().map_or(root, |f| &f.path);
+        let path = join(parent, &file_name(&data));
+        found = Some(Found { path, data });
+    }
+    found
+}
+
+/// 항목 1개의 목록 값 (파일은 열지 않음).
+fn read_entry(path: &str) -> Option<WIN32_FIND_DATAW> {
+    let mut data = WIN32_FIND_DATAW::default();
+    // SAFETY: NUL 로 끝나는 경로, 지역 결과 버퍼 (호출 동안 유효), 연 핸들은 바로 한 번 닫는다.
+    unsafe {
+        let handle = FindFirstFileExW(
+            &HSTRING::from(long_path(path)),
+            FindExInfoBasic,
+            (&raw mut data).cast(),
+            FindExSearchNameMatch,
+            None,
+            FIND_FIRST_EX_FLAGS(0),
+        )
+        .ok()?;
+        let _ = FindClose(handle);
+    }
+    Some(data)
+}
+
+fn has(data: &WIN32_FIND_DATAW, flag: u32) -> bool {
+    data.dwFileAttributes & flag != 0
+}
+
+fn file_name(data: &WIN32_FIND_DATAW) -> String {
+    let end = data
+        .cFileName
+        .iter()
+        .position(|c| *c == 0)
+        .unwrap_or(data.cFileName.len());
+    String::from_utf16_lossy(&data.cFileName[..end])
+}
+
+/// 안을 찾을 폴더인지. 연결 폴더는 다른 곳을 가리켜 되풀이될 수 있다. 클라우드 폴더도 재분석 지점이라 종류까지 본다.
+fn is_open_folder(data: &WIN32_FIND_DATAW) -> bool {
+    let link = has(data, FILE_ATTRIBUTE_REPARSE_POINT.0)
+        && [IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK].contains(&data.dwReserved0);
+    has(data, FILE_ATTRIBUTE_DIRECTORY.0) && !link
+}
+
+/// `first` 와 `roots` 아래의 맞는 항목을 묶음으로 넘긴다. 반환 = [`SCAN_LIMIT`] 에 걸려 그만둠.
+fn collect(
+    roots: Vec<String>,
+    first: Vec<Found>,
+    query: &NameQuery,
+    show_hidden: bool,
+    cancel: &CancelToken,
+    mut emit: impl FnMut(Vec<ItemId>),
+) -> AppResult<bool> {
     let binder = Binder::new()?;
     let mut items: Vec<ItemId> = Vec::new();
     let mut sent = Instant::now();
     let mut total = 0;
-    let more = walk(&root, &query, show_hidden, ctx.cancel_token(), |found| {
+    let mut take = |found: Option<Found>| {
         if let Some(found) = found {
             if total == SCAN_LIMIT {
                 return false;
@@ -105,43 +258,31 @@ pub fn scan_names(
             }
         }
         if !items.is_empty() && (items.len() >= BATCH || sent.elapsed() >= BATCH_EVERY) {
-            ctx.emit(TaskOutcome::Found {
-                items: std::mem::take(&mut items),
-                last: false,
-                more: false,
-            });
+            emit(std::mem::take(&mut items));
             sent = Instant::now();
         }
         true
-    });
-    if ctx.is_cancelled() {
-        return Err(AppError::cancelled());
-    }
+    };
+    let more = !first.into_iter().all(|found| take(Some(found)))
+        || walk(roots, query, show_hidden, cancel, take);
     // 끝나면 화면이 정렬하므로 (약 40 ms) 남은 항목 더하기와 다른 메시지로 나눈다.
-    if !items.is_empty() {
-        ctx.emit(TaskOutcome::Found {
-            items,
-            last: false,
-            more: false,
-        });
+    if !items.is_empty() && !cancel.is_cancelled() {
+        emit(items);
     }
-    Ok(TaskOutcome::Found {
-        items: Vec::new(),
-        last: true,
-        more,
-    })
+    Ok(more)
 }
 
 /// 폴더 여러 개를 함께 읽는다. `take` = 찾은 항목 (`None` = 잠시 찾은 것이 없음), `false` 면 그만둔다. 반환 = 그만둠.
 fn walk(
-    root: &str,
+    roots: Vec<String>,
     query: &NameQuery,
     show_hidden: bool,
     cancel: &CancelToken,
     mut take: impl FnMut(Option<Found>) -> bool,
 ) -> bool {
+    let count = roots.len();
     let folders = Folders {
-        state: Mutex::new((VecDeque::from([root.to_owned()]), 1)),
+        state: Mutex::new((VecDeque::from(roots), count)),
         wake: Condvar::new(),
     };
     let stop = CancelToken::new();
@@ -210,19 +351,10 @@ fn read_folder(
         return children;
     };
     loop {
-        let end = data
-            .cFileName
-            .iter()
-            .position(|c| *c == 0)
-            .unwrap_or(data.cFileName.len());
-        let name = String::from_utf16_lossy(&data.cFileName[..end]);
-        let has = |flag: u32| data.dwFileAttributes & flag != 0;
-        if name != "." && name != ".." && (show_hidden || !has(FILE_ATTRIBUTE_HIDDEN.0)) {
+        let name = file_name(&data);
+        if name != "." && name != ".." && (show_hidden || !has(&data, FILE_ATTRIBUTE_HIDDEN.0)) {
             let path = join(folder, &name);
-            // 연결 폴더는 다른 곳을 가리켜 되풀이될 수 있다. 클라우드 폴더도 재분석 지점이라 종류까지 본다.
-            let link = has(FILE_ATTRIBUTE_REPARSE_POINT.0)
-                && [IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK].contains(&data.dwReserved0);
-            if has(FILE_ATTRIBUTE_DIRECTORY.0) && !link {
+            if is_open_folder(&data) {
                 children.push(path.clone());
             }
             if query.matches(&name) && sender.send(Found { path, data }).is_err() {
@@ -341,13 +473,19 @@ mod tests {
         let query = NameQuery::parse("measure-notes").expect("검색어");
         for _ in 0..3 {
             let (started, mut first, mut count) = (Instant::now(), None, 0);
-            walk(&root, &query, true, &CancelToken::new(), |found| {
-                if found.is_some() {
-                    first.get_or_insert(started.elapsed());
-                    count += 1;
-                }
-                true
-            });
+            walk(
+                vec![root.clone()],
+                &query,
+                true,
+                &CancelToken::new(),
+                |found| {
+                    if found.is_some() {
+                        first.get_or_insert(started.elapsed());
+                        count += 1;
+                    }
+                    true
+                },
+            );
             println!("{count}개, 첫 결과 {first:?}, 끝 {:?}", started.elapsed());
         }
     }

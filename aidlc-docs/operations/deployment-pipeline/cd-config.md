@@ -96,3 +96,13 @@ git push origin v0.1.0
 - `tools/publish-public.ps1 -Tag v1.0.4` → 공개 커밋 d95e2a1, Release 워크플로 52073944493 · CI 52073941135 성공. `AGENTS.md` 를 공개 제외 목록에 추가
 - 받은 설치 파일 · portable SHA-256 이 `.sha256` · `winder-update.txt` (version=1.0.4) 와 일치, portable 파일 버전 1.0.4. 별도 설정 폴더로 실행해 이름 검색과 결과 목록 갱신 확인 (설치 파일 실행 · 실제 클립보드 붙여넣기는 확인하지 않음) → 게시 2026-12-27T07:20:36Z (Latest)
 - `releases/latest/download/winder-update.txt` = 1.0.4. 개발 저장소 릴리스에는 같은 파일 5개를 올림 (해시 동일)
+
+## v1.0.5 (2026-12-28)
+
+- 정렬 유지 · 보기 메뉴 · 화면 문구 · Alt+문자 실행 단축키 릴리스 (개발 커밋 28e851c, 사용자 요청 "배포해")
+- `tools/check.ps1` 통과 (자동 시험 827개 통과, 수동 10개 제외), `cargo build --workspace --release --locked` 성공
+- 개발 저장소 (private) main · 태그 `v1.0.5` push. CI · Release 워크플로는 GitHub Actions 예산 한도로 시작되지 않음 (52127317534, 52127321455)
+- `tools/publish-public.ps1 -Tag v1.0.5` → 공개 커밋 02712e0, Release 워크플로 52127395244 · CI 52127392106 성공
+- 받은 설치 파일 SHA-256 이 `.sha256` 과, portable SHA-256 이 `winder-update.txt` (version=1.0.5) 와 일치, portable 파일 버전 1.0.5 → 게시 2026-12-27T15:09:22Z (Latest)
+- 정렬 유지는 배포 전 빌드를 별도 설정 폴더로 실행해 확인. 도구 모음 간격 · 새 문구 · 내림차순 폴더 먼저 (Winder 안에서) · Alt+E 실제 입력 · 설치 파일 실행은 화면으로 확인하지 않음
+- `releases/latest/download/winder-update.txt` = 1.0.5. 개발 저장소 릴리스에는 같은 파일 5개를 올림 (해시 동일)

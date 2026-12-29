@@ -34,6 +34,7 @@ use winder_core::keymap::KeyContext;
 use winder_core::layout::LayoutModel;
 use winder_core::recycle::{CompletedOp, ItemRestore, RecycledItem, RecycledRecord, RestoreReport};
 use winder_core::search::{ScanPhase, SearchSource, SearchSpec, SearchState};
+use winder_core::settings::Settings;
 use winder_core::startup::{ExitCode, StartupStage, StartupTiming};
 use winder_core::state::{
     AddressMode, CloseCheck, CloseState, Command, DEFAULT_DPI, EXIT_IDLE_CONFIRM, Effect,
@@ -1679,6 +1680,108 @@ fn view_settings_belong_to_the_pane() {
     assert_eq!(state.panes[0].view, read);
 }
 
+/// 되읽기로 저장된 정렬 (저장이 없으면 `None`).
+fn saved_sort(effects: &[Effect]) -> Option<SortSpec> {
+    let mut saved = effects.iter().filter_map(|e| match e {
+        Effect::WriteSettings(text) => Some(Settings::from_toml(text).settings.last.sort),
+        _ => None,
+    });
+    let sort = saved.next();
+    assert_eq!(saved.next(), None, "저장은 많아야 1번");
+    sort
+}
+
+fn sorted(key: &str, descending: bool) -> SortSpec {
+    SortSpec {
+        key: SortKey::new(key),
+        descending,
+    }
+}
+
+/// 셸에서 아이콘 크기만, 이어서 그룹만 바꾼 되읽기. 둘 다 정렬을 저장하면 안 된다.
+fn assert_view_changes_keep_the_saved_sort(state: &mut WindowState, kept: &SortSpec) {
+    for size_px in [72, 96] {
+        let mut view = state.panes[0].view.clone();
+        view.mode = ViewMode::Icons { size_px };
+        let effects = reduce(state, Command::ViewReadBack(P0, view));
+        assert_eq!(saved_sort(&effects), None, "아이콘 크기");
+    }
+    let mut view = state.panes[0].view.clone();
+    view.group = Some(GroupSpec {
+        key: SortKey::new(SortKey::TYPE),
+        descending: false,
+    });
+    let effects = reduce(state, Command::ViewReadBack(P0, view));
+    assert_eq!(saved_sort(&effects), None, "그룹");
+    let restarted = Settings::from_toml(&state.settings.to_toml());
+    assert_eq!(&restarted.settings.last.sort, kept);
+}
+
+/// 이슈 #17: 다른 탭 · 다른 창에서 고른 정렬은 이 pane 의 크기 · 그룹만 바꿔서 덮이지 않는다. 직접 고른 정렬은 저장된다.
+#[test]
+fn a_size_or_group_change_does_not_save_an_older_sort() {
+    let newest = sorted(SortKey::DATE_MODIFIED, true);
+    let (mut state, _) = at_work();
+    reduce(&mut state, Command::NewTab);
+    let picked = reduce(&mut state, Command::SetSort(P0, newest.clone()));
+    assert_eq!(saved_sort(&picked), Some(newest.clone()));
+    reduce(&mut state, Command::SelectTab(0));
+    assert_eq!(state.panes[0].view.sort, SortSpec::default());
+    assert_view_changes_keep_the_saved_sort(&mut state, &newest);
+
+    // 다른 창에서 고른 정렬.
+    let by_type = sorted(SortKey::TYPE, false);
+    let mut other = state.settings.clone();
+    other.last.sort = by_type.clone();
+    reduce(&mut state, Command::SettingsReloaded(Box::new(other)));
+    assert_view_changes_keep_the_saved_sort(&mut state, &by_type);
+
+    // 열 머리글 · 명령 모음으로 고른 정렬.
+    let by_size = sorted(SortKey::SIZE, true);
+    let mut view = state.panes[0].view.clone();
+    view.sort = by_size.clone();
+    let effects = reduce(&mut state, Command::ViewReadBack(P0, view));
+    assert_eq!(saved_sort(&effects), Some(by_size.clone()));
+    let effects = reduce(&mut state, Command::SetSort(P0, SortSpec::default()));
+    assert_eq!(saved_sort(&effects), Some(SortSpec::default()));
+}
+
+/// 이슈 #17 · BR-N-18: 검색 결과에서만 쓴 정렬은 검색을 닫은 뒤 보기를 바꿔도 저장되지 않는다. 다음 검색을 준비하는
+/// 동안 남아 있는 결과에서 고른 정렬도 같다.
+#[test]
+fn a_sort_used_in_search_results_is_never_saved() {
+    let newest = sorted(SortKey::DATE_MODIFIED, true);
+    for source in [SearchSource::Indexed, SearchSource::Names] {
+        let (mut state, work) = at_work();
+        reduce(&mut state, Command::SetSort(P0, newest.clone()));
+        let submitted = reduce(&mut state, Command::SearchSubmitted(P0, "a".to_owned()));
+        let results = folder(200, "검색 결과: a");
+        let ready = TaskOutcome::SearchReady {
+            location: results.clone(),
+            source,
+        };
+        finish(&mut state, &submit_of(&submitted, TaskKey::Pane(P0)), ready);
+        complete(&mut state, &results);
+        assert!(state.panes[0].search.is_showing());
+        let mut view = state.panes[0].view.clone();
+        view.sort = SortSpec::default();
+        let effects = reduce(&mut state, Command::ViewReadBack(P0, view.clone()));
+        assert_eq!(saved_sort(&effects), None, "{source:?}");
+
+        reduce(&mut state, Command::SearchSubmitted(P0, "b".to_owned()));
+        assert!(state.panes[0].search.is_preparing());
+        view.sort = sorted(SortKey::SIZE, true);
+        let effects = reduce(&mut state, Command::ViewReadBack(P0, view));
+        assert_eq!(saved_sort(&effects), None, "{source:?} 준비 중");
+        reduce(&mut state, Command::StopLoading(P0));
+
+        reduce(&mut state, Command::SearchClosed(P0));
+        complete(&mut state, &work);
+        assert!(!state.panes[0].search.is_showing());
+        assert_view_changes_keep_the_saved_sort(&mut state, &newest);
+    }
+}
+
 /// BR-N-25 · 26: 토글 = Windows 전역 설정 쓰기 효과 (반대 값), 읽은 값이 바뀌면 모든 pane 다시 표시 + 트리 다시
 /// 따라가기, 같으면 아무것도 안 함.
 #[test]
@@ -2029,6 +2132,95 @@ fn a_name_search_restarts_when_its_tab_returns() {
     let back = reduce(&mut state, Command::SelectTab(0));
     assert_eq!(count_submits(&back, TaskKey::Scan(P0)), 0);
     assert_eq!(phase(&state), Some(ScanPhase::Stopped));
+}
+
+/// 이슈 #16: 숨긴 항목 표시를 바꾸면 이름 검색을 F5 처럼 처음부터 다시 한다. 찾는 중이면 이전 표시로 찾은 묶음은 버린다.
+#[test]
+fn showing_hidden_items_searches_names_again() {
+    let shown = |show_hidden, show_extensions| {
+        Command::DisplayOptionsChanged(DisplayOptions {
+            show_hidden,
+            show_extensions,
+            ..DisplayOptions::default()
+        })
+    };
+    let rescans = |effects: &[Effect]| {
+        assert!(!effects.contains(&Effect::RefreshView(P0)));
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::Results(P0, ResultsChange::Clear(_))))
+        );
+        submit_of(effects, TaskKey::Scan(P0))
+    };
+    let (mut state, _) = at_work();
+    let extensions = state.display.show_extensions;
+    let (first, _) = shown_names(&mut state, "보고서");
+    finish(&mut state, &first, found(1, false, false));
+
+    // 찾는 중에 켬.
+    let second = rescans(&reduce(&mut state, shown(true, extensions)));
+    assert_eq!(second.kind, first.kind);
+    assert!(finish(&mut state, &first, found(2, true, false)).is_empty());
+    assert_eq!(phase(&state), Some(ScanPhase::Running));
+    finish(&mut state, &second, found(3, true, false));
+    assert_eq!(phase(&state), Some(ScanPhase::Complete));
+
+    // 다 찾은 뒤에 끔.
+    let third = rescans(&reduce(&mut state, shown(false, extensions)));
+    finish(&mut state, &third, found(1, true, false));
+
+    // 확장명 표시만 바뀌면 찾을 항목은 그대로라 화면만 다시 그린다.
+    let effects = reduce(&mut state, shown(false, !extensions));
+    assert!(effects.contains(&Effect::RefreshView(P0)));
+    assert_eq!(count_submits(&effects, TaskKey::Scan(P0)), 0);
+
+    // 다음 검색을 준비하는 동안 남아 있는 결과도 다시 찾는다 (준비를 그만두면 그 결과로 돌아감).
+    reduce(&mut state, Command::SearchSubmitted(P0, "b".to_owned()));
+    assert!(state.panes[0].search.is_preparing());
+    let kept = rescans(&reduce(&mut state, shown(true, !extensions)));
+    assert_eq!(kept.kind, first.kind);
+}
+
+/// 이슈 #16: 다 찾은 결과를 둔 채 다른 탭에서 표시를 바꾸면 돌아왔을 때 다시 찾는다.
+#[test]
+fn a_hidden_tabs_name_search_follows_the_hidden_items_option() {
+    let (mut state, _) = at_work();
+    let (scan, _) = shown_names(&mut state, "a");
+    finish(&mut state, &scan, found(1, true, false));
+    reduce(&mut state, Command::NewTab);
+    let back = reduce(&mut state, Command::SelectTab(0));
+    assert_eq!(count_submits(&back, TaskKey::Scan(P0)), 0);
+    reduce(&mut state, Command::SelectTab(1));
+    let shown = DisplayOptions {
+        show_hidden: !state.display.show_hidden,
+        ..state.display
+    };
+    let effects = reduce(&mut state, Command::DisplayOptionsChanged(shown));
+    assert_eq!(count_submits(&effects, TaskKey::Scan(P0)), 0);
+    let back = reduce(&mut state, Command::SelectTab(0));
+    assert_eq!(count_submits(&back, TaskKey::Scan(P0)), 1);
+}
+
+/// 이슈 #16 대조군: 색인 검색 결과는 셸이 다시 열거하는 것으로 충분하다.
+#[test]
+fn indexed_results_are_only_refreshed_when_hidden_items_change() {
+    let (mut state, _) = at_work();
+    let submitted = reduce(&mut state, Command::SearchSubmitted(P0, "a".to_owned()));
+    let results = folder(200, "검색 결과: a");
+    let ready = TaskOutcome::SearchReady {
+        location: results.clone(),
+        source: SearchSource::Indexed,
+    };
+    finish(&mut state, &submit_of(&submitted, TaskKey::Pane(P0)), ready);
+    complete(&mut state, &results);
+    let shown = DisplayOptions {
+        show_hidden: true,
+        ..DisplayOptions::default()
+    };
+    let effects = reduce(&mut state, Command::DisplayOptionsChanged(shown));
+    assert!(effects.contains(&Effect::RefreshView(P0)));
+    assert_eq!(count_submits(&effects, TaskKey::Scan(P0)), 0);
 }
 
 // ---------- 흐름 12: 느린 경로 · 중지 · 새로 고침 (BR-N-45 ~ 50, AC-30-1 · AC-30-2) ----------

@@ -54,6 +54,20 @@ fn the_latest_input_counts() {
     assert!(!gate.accepts(first + Duration::from_secs(1)));
 }
 
+/// 표시 옵션이 바뀌어 트리를 다시 구성하면 트리가 `OnItemClick` 을 스스로 보내고 약 0.5 s 뒤 내 PC 를 고른다
+/// (실측, 이슈 #16). 그 선택은 사용자 선택이 아니고, 그 뒤 진짜 입력은 다시 받는다.
+#[test]
+fn a_click_sent_while_rebuilding_is_forgotten() {
+    let mut gate = SelectionGate::default();
+    let rebuilt = Instant::now();
+    gate.note_input(rebuilt);
+    gate.forget_input();
+    assert!(!gate.accepts(rebuilt + Duration::from_millis(500)));
+    let click = rebuilt + Duration::from_secs(1);
+    gate.note_input(click);
+    assert!(gate.accepts(click + Duration::from_millis(500)));
+}
+
 /// 다른 시간 창 (시험 조정용).
 #[test]
 fn custom_window() {

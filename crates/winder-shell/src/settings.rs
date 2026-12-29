@@ -12,13 +12,18 @@
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::{Duration, Instant, SystemTime};
 
 use winder_core::error::{AppError, AppResult};
 use winder_core::jump::{JUMP_FILE, JumpIndex};
 use winder_core::session::{Owner, is_orphan, parse_session_file_name, session_file_name};
 use winder_core::settings::{LoadReport, SETTINGS_FILE, Settings};
-use windows::Win32::Foundation::{CloseHandle, FILETIME};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, FILETIME,
+};
 use windows::Win32::Storage::FileSystem::MoveFileExW; // check:allow-own-file
 use windows::Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH}; // check:allow-own-file
 use windows::Win32::System::Threading::{
@@ -26,6 +31,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::HSTRING;
 
+use crate::boundary::catch_panic;
 use crate::system::{APP_DIR_NAME, local_app_data};
 
 /// 세션 폴더 이름 (`%LOCALAPPDATA%\Winder\` 아래).
@@ -306,11 +312,11 @@ pub fn delete_session(paths: &ConfigPaths, name: &str) {
 
 // ---------- 빠른 이동 기록 (U12 FR-47) ----------
 
-/// 저장 잠금을 기다리는 시간 (저장 1번은 보통 수십 ms). 종료를 오래 붙잡지 않는다.
+/// 저장 잠금과 붙잡힌 기록 파일을 기다리는 시간 (저장 1번은 보통 수십 ms). 종료를 오래 붙잡지 않는다.
 const JUMP_LOCK_WAIT: Duration = Duration::from_secs(2);
 
 /// 저장 잠금 (버리면 풀림, 프로세스가 죽어도 Windows 가 푼다). 잠금 파일은 지우지 않는다.
-fn lock_jump(paths: &ConfigPaths) -> AppResult<fs::File> {
+fn lock_jump(paths: &ConfigPaths, until: Instant) -> AppResult<fs::File> {
     let path = paths.jump_file().with_extension("lock");
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| AppError::io(format!("기록 폴더 만들기: {e}")))?;
@@ -321,11 +327,10 @@ fn lock_jump(paths: &ConfigPaths) -> AppResult<fs::File> {
         .write(true)
         .open(&path)
         .map_err(|e| AppError::io(format!("기록 잠금 파일 열기: {e}")))?;
-    let started = std::time::Instant::now();
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(file),
-            Err(fs::TryLockError::WouldBlock) if started.elapsed() < JUMP_LOCK_WAIT => {
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < until => {
                 std::thread::sleep(Duration::from_millis(5));
             }
             Err(error) => return Err(AppError::io(format!("기록 잠금: {error}"))),
@@ -333,18 +338,121 @@ fn lock_jump(paths: &ConfigPaths) -> AppResult<fs::File> {
     }
 }
 
-/// 빠른 이동 기록 읽기 (없거나 못 읽으면 빈 기록, 작업 스레드).
-pub fn load_jump(paths: &ConfigPaths) -> JumpIndex {
-    fs::read_to_string(paths.jump_file())
-        .map(|text| JumpIndex::parse(&text))
-        .unwrap_or_default()
+/// 빠른 이동 기록 읽기 (작업 스레드). 파일이 없으면 빈 기록, 읽지 못하거나 글자가 깨졌으면 오류.
+pub fn load_jump(paths: &ConfigPaths) -> AppResult<JumpIndex> {
+    read_jump(paths, Instant::now() + JUMP_LOCK_WAIT)
+}
+
+/// 다른 프로그램이 잠깐 붙잡은 파일은 `until` 까지 다시 읽는다.
+fn read_jump(paths: &ConfigPaths, until: Instant) -> AppResult<JumpIndex> {
+    let held = [ERROR_SHARING_VIOLATION.0, ERROR_LOCK_VIOLATION.0];
+    loop {
+        match fs::read_to_string(paths.jump_file()) {
+            Ok(text) => return Ok(JumpIndex::parse(&text)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(JumpIndex::default());
+            }
+            Err(error)
+                if Instant::now() < until
+                    && error
+                        .raw_os_error()
+                        .is_some_and(|code| held.contains(&code.cast_unsigned())) =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => return Err(AppError::io(format!("기록 파일 읽기: {error}"))),
+        }
+    }
 }
 
 /// 빠른 이동 기록 저장 (작업 스레드): 파일의 기록 (다른 창이 쓴 것) 과 병합 후 원자 저장. 읽기부터 교체까지는 잠금
-/// 파일로 한 번에 1곳만 한다. 겹치면 늦게 끝난 쪽이 그사이 다른 저장이 쓴 방문을 지운다.
+/// 파일로 한 번에 1곳만 한다. 겹치면 늦게 끝난 쪽이 그사이 다른 저장이 쓴 방문을 지운다. 있는 파일을 읽지 못하면
+/// 병합할 수 없으므로 덮어쓰지 않고 실패한다 (이슈 #13).
 pub fn save_jump(paths: &ConfigPaths, index: &JumpIndex, now: u64) -> AppResult<()> {
-    let _lock = lock_jump(paths)?;
-    let mut merged = load_jump(paths);
+    let until = Instant::now() + JUMP_LOCK_WAIT;
+    let _lock = lock_jump(paths, until)?;
+    let mut merged = read_jump(paths, until)?;
     merged.merge(index, now);
     write_atomic(&paths.jump_file(), &merged.to_text())
+}
+
+/// 이 창의 빠른 이동 기록 저장 순서: 주기 저장 (기다리지 않음) 과 종료 저장. 변경은 그 변경을 담은 저장이 성공해야
+/// 저장된 것으로 친다. 시작할 때 저장된 것으로 치면 그사이 닫을 때 마지막 방문이 빠진다 (이슈 #14).
+#[derive(Debug, Default)]
+pub struct JumpSaver {
+    /// 마지막 변경의 번호.
+    changed: u64,
+    /// 저장에 성공한 변경의 번호.
+    saved: Arc<AtomicU64>,
+    /// 하고 있는 저장 (끝나면 보내는 쪽이 닫힘).
+    running: Option<Receiver<()>>,
+}
+
+impl JumpSaver {
+    /// 저장할 변경이 생김.
+    pub fn mark(&mut self) {
+        self.changed += 1;
+    }
+
+    /// 저장하지 못한 변경이 있는지 (저장하는 중 포함).
+    pub fn is_dirty(&self) -> bool {
+        self.saved.load(Ordering::SeqCst) < self.changed
+    }
+
+    /// 주기 저장: 바뀐 것이 있고 앞선 저장이 끝났으면 보조 스레드에서 저장을 시작한다. 반환 = 시작함.
+    pub fn save(&mut self, paths: &ConfigPaths, index: &JumpIndex, now: u64) -> bool {
+        let running = self
+            .running
+            .as_ref()
+            .is_some_and(|done| done.try_recv() == Err(TryRecvError::Empty));
+        if running || !self.is_dirty() {
+            return false;
+        }
+        self.start(paths, index, now);
+        true
+    }
+
+    /// 종료 저장: 하고 있는 저장을 기다린 뒤 남은 변경을 저장한다. 모두 합쳐 `limit` 까지만 기다린다.
+    pub fn finish(&mut self, paths: &ConfigPaths, index: &JumpIndex, now: u64, limit: Duration) {
+        let until = Instant::now() + limit;
+        self.wait(until);
+        if self.is_dirty() && Instant::now() < until {
+            self.start(paths, index, now);
+            self.wait(until);
+        }
+        if self.is_dirty() {
+            crate::log_warn!("빠른 이동 기록을 저장하지 못한 채 닫습니다");
+        }
+    }
+
+    fn wait(&mut self, until: Instant) {
+        if let Some(done) = self.running.take() {
+            let _ = done.recv_timeout(until.saturating_duration_since(Instant::now()));
+        }
+    }
+
+    fn start(&mut self, paths: &ConfigPaths, index: &JumpIndex, now: u64) {
+        let (paths, index) = (paths.clone(), index.clone());
+        let (version, saved) = (self.changed, Arc::clone(&self.saved));
+        let (sender, done) = channel::<()>();
+        let spawned = std::thread::Builder::new()
+            .name("winder-jump-save".to_owned())
+            .spawn(move || {
+                let _running = sender;
+                match catch_panic("빠른 이동 기록 저장", || {
+                    save_jump(&paths, &index, now)
+                }) {
+                    Ok(Ok(())) => {
+                        saved.fetch_max(version, Ordering::SeqCst);
+                    }
+                    Ok(Err(error)) | Err(error) => {
+                        crate::log_warn!("빠른 이동 기록 저장 실패: {error}");
+                    }
+                }
+            });
+        match spawned {
+            Ok(_) => self.running = Some(done),
+            Err(error) => crate::log_warn!("빠른 이동 기록 저장 스레드를 만들지 못함: {error}"),
+        }
+    }
 }

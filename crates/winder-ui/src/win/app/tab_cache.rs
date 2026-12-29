@@ -321,6 +321,13 @@ pub(crate) fn on_event(
     true
 }
 
+/// 보관한 셸 보기 모두.
+pub(crate) fn hosts(inner: &Inner) -> Vec<Rc<ExplorerHost>> {
+    let cache = inner.tab_cache.borrow();
+    let held = cache.entries.iter().filter_map(|e| e.host.as_ref());
+    held.map(|(_, host)| Rc::clone(host)).collect()
+}
+
 /// 숨은 탭들의 pane 위치 (숨은 동안 이름이 바뀌었으면 새 위치): 위치 감시 판정용.
 pub(crate) fn hidden_locations(inner: &Inner) -> Vec<(TabKey, PaneId, ItemId)> {
     let state = inner.state.borrow();

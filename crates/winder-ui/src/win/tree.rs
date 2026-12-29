@@ -77,6 +77,12 @@ impl TreeEvents {
         }
     }
 
+    fn forget_input(&self) {
+        if let Ok(mut gate) = self.gate.lock() {
+            gate.forget_input();
+        }
+    }
+
     /// 트리 노드가 늘었을 수 있음 (펼침 끝 · 항목 추가): 따라가기가 기다리면 1회 알린다.
     fn tree_changed(&self) {
         if self.wake.swap(false, Ordering::SeqCst) {
@@ -445,6 +451,7 @@ impl NavTree {
             log_debug!("폴더 트리 루트 (내 PC) 다시 넣기 실패: {error}");
         }
         append_network(&self.tree, &self.filter);
+        self.events.forget_input();
     }
     /// 새 따라가기 대상의 조상이 아닌, 따라가기가 펼친 노드를 깊은 것부터 접는다 (U9 FR-36).
     fn collapse_unrelated(&self, target: Option<&FollowTarget>) {

@@ -3,8 +3,6 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use winder_core::jump::{Candidate, CandidateKind, JumpIndex, candidates, commands, is_jump_path};
@@ -12,6 +10,7 @@ use winder_core::state::Command;
 use winder_core::strings::{StrKey, text_with};
 use winder_core::task::PaneId;
 use winder_shell::known::FolderCheck;
+use winder_shell::settings::{JumpSaver, load_jump};
 use winder_shell::{log_debug, log_warn};
 
 use super::{Inner, dispatch, session_ui, spawn_helper};
@@ -19,6 +18,8 @@ use crate::win::{UiEvent, quick_jump};
 
 /// 기록 저장 간격 (변경이 있을 때만).
 const SAVE_EVERY: Duration = Duration::from_secs(15);
+/// 창을 닫을 때 기록 저장을 기다리는 한도 (하던 주기 저장과 마지막 저장을 합쳐).
+const CLOSE_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 struct Jump {
@@ -32,8 +33,8 @@ struct Jump {
     pins_at: Option<Instant>,
     /// pane 마다 마지막으로 기록한 경로 (같은 위치 반복 기록 방지).
     seen: BTreeMap<PaneId, String>,
-    /// 저장할 변경이 있음 (저장 스레드가 실패하면 다시 켠다).
-    dirty: Arc<AtomicBool>,
+    /// 저장할 변경과 하고 있는 저장.
+    saver: JumpSaver,
     saved_at: Option<Instant>,
 }
 
@@ -63,7 +64,12 @@ pub(crate) fn startup(inner: &Inner) {
     spawn_helper("winder-jump-load", move || {
         let index = paths
             .as_ref()
-            .map(winder_shell::settings::load_jump)
+            .map(load_jump)
+            .and_then(|loaded| {
+                loaded
+                    .inspect_err(|error| log_warn!("빠른 이동 기록을 읽지 못했습니다: {error}"))
+                    .ok()
+            })
             .unwrap_or_default();
         let known = winder_shell::known::known_folders()
             .into_iter()
@@ -237,55 +243,35 @@ pub(crate) fn observe(inner: &Inner) {
             }
             j.index.record(&path, stamp);
             j.seen.insert(pane, path);
-            j.dirty.store(true, Ordering::SeqCst);
+            j.saver.mark();
         }
     });
 }
 
-/// 타이머 (세션 확인과 같은 주기): 바뀐 기록을 일정 간격으로 저장.
+/// 타이머 (세션 확인과 같은 주기): 바뀐 기록을 일정 간격으로 저장 (보조 스레드).
 pub(crate) fn tick() {
-    save(false);
-}
-
-/// 종료: 바뀐 기록 저장 (보조 스레드를 기다린다, 짧은 파일 1개). 저장 위치를 세션 쪽에 물으므로 세션 정리보다 먼저
-/// 부른다.
-pub(crate) fn shutdown() {
-    save(true);
-}
-
-fn save(wait: bool) {
     let Some(paths) = session_ui::config_paths() else {
         return;
     };
-    let job = JUMP.with(|j| {
-        let mut j = j.borrow_mut();
+    JUMP.with(|j| {
+        let j = &mut *j.borrow_mut();
         let due = j.saved_at.is_none_or(|at| at.elapsed() >= SAVE_EVERY);
-        if (!wait && !due) || !j.dirty.swap(false, Ordering::SeqCst) {
-            return None;
+        if due && j.saver.save(&paths, &j.index, now()) {
+            j.saved_at = Some(Instant::now());
         }
-        j.saved_at = Some(Instant::now());
-        Some((j.index.clone(), Arc::clone(&j.dirty)))
     });
-    let Some((index, dirty)) = job else {
+}
+
+/// 종료: 하던 저장을 기다리고 남은 기록을 저장 (정한 시간까지만). 저장 위치를 세션 쪽에 물으므로 세션 정리보다 먼저
+/// 부른다.
+pub(crate) fn shutdown() {
+    let Some(paths) = session_ui::config_paths() else {
         return;
     };
-    let stamp = now();
-    let work = move || {
-        if let Err(error) = winder_shell::settings::save_jump(&paths, &index, stamp) {
-            dirty.store(true, Ordering::SeqCst);
-            log_warn!("빠른 이동 기록 저장 실패: {error}");
-        }
-    };
-    if wait {
-        let handle = std::thread::Builder::new()
-            .name("winder-jump-save".to_owned())
-            .spawn(work);
-        if let Ok(handle) = handle {
-            let _ = handle.join();
-        }
-    } else {
-        spawn_helper("winder-jump-save", work);
-    }
+    JUMP.with(|j| {
+        let j = &mut *j.borrow_mut();
+        j.saver.finish(&paths, &j.index, now(), CLOSE_WAIT);
+    });
 }
 
 /// Ctrl+P: 후보를 모아 창을 연다.
@@ -401,7 +387,7 @@ pub(crate) fn checked(inner: &Inner, path: String, check: FolderCheck, new_tab: 
         JUMP.with(|j| {
             let mut j = j.borrow_mut();
             j.index.remove(&path, now());
-            j.dirty.store(true, Ordering::SeqCst);
+            j.saver.mark();
         });
         StrKey::QuickJumpMissing
     } else {
